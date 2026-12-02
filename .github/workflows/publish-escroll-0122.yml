@@ -1,0 +1,26 @@
+name: Publish Escroll 0.1.22
+on:
+  push:
+    branches: [apk/v0.1.22]
+concurrency: escroll-ota-v0.1.22
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish the Android APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk=Escroll-0.1.22-debug.apk
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/downloads/$apk" -o "$apk"
+          printf '%s  %s\n' 07540871a6c922ca73e615f3e76b5ed60dfb6f06cb4ba11d98ed5caf1573ce0e "$apk" | sha256sum --check
+          if gh release view v0.1.22 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$apk"; then
+            exit 0
+          fi
+          gh release create v0.1.22 "$apk" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Escroll 0.1.22" \
+            --notes "Тестовая сборка для Android 8+. Smart Use управляет вкладкой, сворачивает чат в компактную полоску и возвращает отчёт. Добавлены очередь команд, наблюдение за страницей и выбор модели."
