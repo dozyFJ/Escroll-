@@ -57,6 +57,10 @@ import androidx.credentials.GetCredentialResponse;
 import androidx.credentials.exceptions.GetCredentialCancellationException;
 import androidx.credentials.exceptions.GetCredentialException;
 import androidx.credentials.exceptions.NoCredentialException;
+import androidx.webkit.ProfileStore;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException;
@@ -75,6 +79,9 @@ public final class BrowserActivity extends Activity {
     private static final int SURFACE = 0xff20252d;
     private static final int TEXT = 0xfff0f3f6;
     private static final int MUTED = 0xffaeb9c6;
+    private static final int DEFAULT_ACCENT_INDEX = 2;
+    private static final String PRIVATE_PROFILE_PREFIX = "escroll-private-";
+    private static boolean staleProfilesChecked;
     private static final Accent[] ACCENTS = {
             new Accent("Салатовый", 0xffb9f47e),
             new Accent("Мятный", 0xff79e6c1),
@@ -116,9 +123,9 @@ public final class BrowserActivity extends Activity {
     private Button back;
     private Button forward;
     private Button tabButton;
-    private Button reload;
     private Button menuButton;
     private Button homeButton;
+    private Button incognitoButton;
     private LinearLayout findBar;
     private EditText findQuery;
     private WebView findWeb;
@@ -173,6 +180,7 @@ public final class BrowserActivity extends Activity {
 
     private static final class Tab {
         WebView web;
+        String privateProfile;
         String url = "";
         String title = "";
         int progress = 100;
@@ -186,7 +194,7 @@ public final class BrowserActivity extends Activity {
         } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
             // The updater can still report a manual check failure.
         }
-        accentIndex = Math.max(0, Math.min(storage.getInt("accent", 0), ACCENTS.length - 1));
+        accentIndex = Math.max(0, Math.min(storage.getInt("accent", DEFAULT_ACCENT_INDEX), ACCENTS.length - 1));
         dailyLoads = getSharedPreferences("daily_page_loads", MODE_PRIVATE);
         globalRecommendations = storage.getBoolean("global_recommendations", false);
         searchEngineIndex = Math.max(0, Math.min(storage.getInt("search_engine", 0), SEARCH_NAMES.length - 1));
@@ -250,12 +258,6 @@ public final class BrowserActivity extends Activity {
         toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
         toolbar.setPadding(dp(8), dp(6), dp(8), dp(6));
-        LinearLayout.LayoutParams homeParams = new LinearLayout.LayoutParams(dp(48), dp(48));
-        homeParams.setMarginEnd(dp(4));
-        homeButton = button("⌂", "Стартовая", this::goHome);
-        homeButton.setTextColor(accent());
-        homeButton.setBackground(surface(24, true));
-        toolbar.addView(homeButton, homeParams);
         address = new EditText(this);
         address.setTextColor(TEXT);
         address.setHintTextColor(MUTED);
@@ -277,15 +279,14 @@ public final class BrowserActivity extends Activity {
             return false;
         });
         toolbar.addView(address, new LinearLayout.LayoutParams(0, dp(46), 1));
-        tabButton = button("", "Вкладки", this::showTabs);
-        tabButton.setTextSize(15);
-        tabButton.setTextColor(accent());
-        tabButton.setBackground(surface(24, true));
-        addToolbarButton(toolbar, tabButton);
         profileButton = button("", "Аккаунт Google", this::showProfile);
         profileButton.setTextSize(17);
         updateProfileButton();
         addToolbarButton(toolbar, profileButton);
+        menuButton = button("", "Меню", this::showMenu);
+        menuButton.setForegroundGravity(Gravity.CENTER);
+        menuButton.setForeground(getDrawable(R.drawable.ic_grid_menu));
+        addToolbarButton(toolbar, menuButton);
         root.addView(toolbar);
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -310,23 +311,26 @@ public final class BrowserActivity extends Activity {
         });
         addNav(navigation, forward);
 
-        menuButton = button("", "Меню", this::showMenu);
-        menuButton.setForegroundGravity(Gravity.CENTER);
-        menuButton.setForeground(getDrawable(R.drawable.ic_grid_menu));
-        addNav(navigation, menuButton);
-        reload = button("↻", "Обновить", () -> {
-            WebView web = current().web;
-            if (web != null) {
-                if (current().progress < 100) {
-                    web.stopLoading();
-                    current().progress = 100;
-                    updateControls();
-                } else {
-                    web.reload();
-                }
-            }
-        });
-        addNav(navigation, reload);
+        homeButton = button("⌂", "Стартовая", this::goHome);
+        homeButton.setTextColor(accent());
+        homeButton.setBackground(surface(24, true));
+        addNav(navigation, homeButton);
+
+        incognitoButton = button("", "Инкогнито", this::openIncognito);
+        incognitoButton.setForegroundGravity(Gravity.CENTER);
+        incognitoButton.setForeground(getDrawable(R.drawable.ic_incognito).mutate());
+        addNav(navigation, incognitoButton);
+
+        tabButton = button("", "Вкладки", this::showTabs);
+        tabButton.setTextSize(15);
+        tabButton.setTextColor(accent());
+        tabButton.setBackground(surface(24, true));
+        addNav(navigation, tabButton);
+
+        Button extensions = button("", "Мои расширения", this::showExtensions);
+        extensions.setForegroundGravity(Gravity.CENTER);
+        extensions.setForeground(getDrawable(R.drawable.ic_extensions));
+        addNav(navigation, extensions);
         root.addView(navigation, new LinearLayout.LayoutParams(-1, dp(52)));
         setContentView(root);
         root.requestFocus();
@@ -345,6 +349,10 @@ public final class BrowserActivity extends Activity {
     }
 
     private Button button(String text, String description, Runnable action) {
+        return button(text, description, view -> action.run());
+    }
+
+    private Button button(String text, String description, View.OnClickListener listener) {
         Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
         button.setText(text);
         button.setAllCaps(false);
@@ -354,7 +362,7 @@ public final class BrowserActivity extends Activity {
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setPadding(0, 0, 0, 0);
-        button.setOnClickListener(view -> action.run());
+        button.setOnClickListener(listener);
         return button;
     }
 
@@ -406,7 +414,7 @@ public final class BrowserActivity extends Activity {
         recommendationList = null;
         Tab tab = current();
         if (tab.url.isEmpty()) {
-            content.addView(home());
+            content.addView(tab.privateProfile == null ? home() : incognitoHome());
         } else {
             if (tab.web == null) {
                 tab.web = createWebView(tab, null);
@@ -763,6 +771,8 @@ public final class BrowserActivity extends Activity {
             sheet.dismiss();
             navigate(url);
         }));
+        addToolbarButton(heading, button("⋮", "Действия со статьёй",
+                view -> showArticleTools(view, preview.web)));
         addToolbarButton(heading, button("×", "Закрыть статью", sheet::dismiss));
         panel.addView(heading);
 
@@ -788,6 +798,34 @@ public final class BrowserActivity extends Activity {
         preview.web.loadUrl(article.url);
     }
 
+    private void showArticleTools(View anchor, WebView web) {
+        if (web == null) return;
+        PopupMenu tools = new PopupMenu(this, anchor, Gravity.END);
+        tools.getMenu().add(0, 1, 0, "Скрыть элемент");
+        tools.getMenu().add(0, 2, 1, "Вернуть скрытое");
+        tools.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 1) pickPageElement(web);
+            else restorePageElement(web);
+            return true;
+        });
+        tools.show();
+    }
+
+    private void pickPageElement(WebView web) {
+        if (web == null) return;
+        PageElements.pick(web);
+        Toast.makeText(this, "Нажми на элемент, который нужно скрыть", Toast.LENGTH_SHORT).show();
+    }
+
+    private void restorePageElement(WebView web) {
+        if (web == null) return;
+        PageElements.restoreLast(web, restored -> {
+            if (!"true".equals(restored) && !isDestroyed() && !isFinishing()) {
+                Toast.makeText(this, "На странице нет скрытых элементов", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
     private void dismissKeyboard() {
         hideKeyboard(address);
         root.requestFocus();
@@ -810,6 +848,7 @@ public final class BrowserActivity extends Activity {
     @SuppressWarnings("SetJavaScriptEnabled")
     private WebView createWebView(Tab tab, ProgressBar sheetProgress) {
         WebView web = new WebView(this);
+        if (tab.privateProfile != null) WebViewCompat.setProfile(web, tab.privateProfile);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(false);
@@ -848,6 +887,10 @@ public final class BrowserActivity extends Activity {
                 if (view != tab.web || !url.equals(tab.url)) return;
                 String title = view.getTitle();
                 tab.title = title == null ? "" : title;
+                if (tab.privateProfile != null) {
+                    if (tab == current()) updateControls();
+                    return;
+                }
                 history.remove(url);
                 history.put(url, tabLabel(tab));
                 while (history.size() > MAX_HISTORY) history.remove(history.keySet().iterator().next());
@@ -907,9 +950,11 @@ public final class BrowserActivity extends Activity {
         progress.setVisibility(tab.progress < 100 && !tab.url.isEmpty() ? View.VISIBLE : View.INVISIBLE);
         back.setEnabled(tab.web != null && tab.web.canGoBack());
         forward.setEnabled(tab.web != null && tab.web.canGoForward());
-        reload.setEnabled(tab.web != null);
-        reload.setText(tab.progress < 100 ? "×" : "↻");
-        reload.setContentDescription(tab.progress < 100 ? "Остановить загрузку" : "Обновить");
+        boolean privateMode = tab.privateProfile != null;
+        incognitoButton.setSelected(privateMode);
+        incognitoButton.getForeground().setTint(privateMode ? accent() : TEXT);
+        address.setHint(privateMode ? "Инкогнито · " + SEARCH_NAMES[searchEngineIndex]
+                : "Поиск · " + SEARCH_NAMES[searchEngineIndex]);
         updateTabButton();
     }
 
@@ -939,17 +984,75 @@ public final class BrowserActivity extends Activity {
         dismissKeyboard();
         if (current().url.isEmpty()) return;
         Tab old = current();
-        tabs.set(selected, new Tab());
+        Tab home = new Tab();
+        home.privateProfile = old.privateProfile;
+        tabs.set(selected, home);
         showTab();
         destroyWebView(old);
         saveTabs();
     }
 
-    private void addTab() {
-        if (tabs.size() >= MAX_TABS) {
-            Toast.makeText(this, "Можно открыть до " + MAX_TABS + " вкладок", Toast.LENGTH_SHORT).show();
+    private View incognitoHome() {
+        LinearLayout panel = column();
+        panel.setPadding(dp(24), dp(32), dp(24), dp(24));
+        addHomeHeading(panel, "Инкогнито", 0);
+        TextView message = new TextView(this);
+        message.setText("Введи адрес или запрос в строке поиска. Эта вкладка использует отдельный профиль сайтов и не сохраняется в истории Escroll.");
+        message.setTextColor(MUTED);
+        message.setTextSize(15);
+        panel.addView(message);
+        return panel;
+    }
+
+    private void openIncognito() {
+        for (int i = 0; i < tabs.size(); i++) {
+            if (tabs.get(i).privateProfile != null) {
+                selectTab(i);
+                return;
+            }
+        }
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            new AlertDialog.Builder(this).setTitle("Инкогнито")
+                    .setMessage("Для отдельного профиля инкогнито обнови Android System WebView.")
+                    .setPositiveButton("Готово", null).show();
             return;
         }
+        if (!canAddTab()) return;
+        if (!staleProfilesChecked) {
+            staleProfilesChecked = true;
+            for (String name : ProfileStore.getInstance().getAllProfileNames()) {
+                if (name.startsWith(PRIVATE_PROFILE_PREFIX)) deletePrivateProfile(name);
+            }
+        }
+        Tab tab = new Tab();
+        tab.privateProfile = PRIVATE_PROFILE_PREFIX + java.util.UUID.randomUUID();
+        tabs.add(tab);
+        selectTab(tabs.size() - 1);
+    }
+
+    private void deletePrivateProfile(String name) {
+        if (name == null || !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return;
+        try {
+            ProfileStore.getInstance().deleteProfile(name);
+        } catch (IllegalStateException ignored) {
+            // A profile still held by WebView is retried in the next process.
+        }
+    }
+
+    private void showExtensions() {
+        new AlertDialog.Builder(this).setTitle("Мои расширения")
+                .setMessage("Расширения пока не подключены.")
+                .setPositiveButton("Готово", null).show();
+    }
+
+    private boolean canAddTab() {
+        if (tabs.size() < MAX_TABS) return true;
+        Toast.makeText(this, "Можно открыть до " + MAX_TABS + " вкладок", Toast.LENGTH_SHORT).show();
+        return false;
+    }
+
+    private void addTab() {
+        if (!canAddTab()) return;
         tabs.add(new Tab());
         selectTab(tabs.size() - 1);
     }
@@ -967,6 +1070,7 @@ public final class BrowserActivity extends Activity {
         if (index < selected) selected--;
         selectTab(Math.min(selected, tabs.size() - 1));
         destroyWebView(removed);
+        deletePrivateProfile(removed.privateProfile);
     }
 
     private void destroyWebView(Tab tab) {
@@ -979,8 +1083,9 @@ public final class BrowserActivity extends Activity {
     }
 
     private String tabLabel(Tab tab) {
-        if (!tab.title.isEmpty()) return tab.title;
-        return tab.url.isEmpty() ? "Новая вкладка" : tab.url;
+        String title = tab.title.isEmpty() ? tab.url : tab.title;
+        if (tab.privateProfile != null) return title.isEmpty() ? "Инкогнито" : "Инкогнито · " + title;
+        return title.isEmpty() ? "Новая вкладка" : title;
     }
 
     private void showTabs() {
@@ -1115,14 +1220,31 @@ public final class BrowserActivity extends Activity {
         if (!tab.url.isEmpty()) {
             labels.add("Найти на странице");
             actions.add(this::showFindBar);
-            boolean saved = bookmarks.containsKey(tab.url);
-            labels.add(saved ? "Удалить закладку" : "Добавить закладку");
+            labels.add("Скрыть элемент");
+            actions.add(() -> pickPageElement(tab.web));
+            labels.add("Вернуть скрытое");
+            actions.add(() -> restorePageElement(tab.web));
+            labels.add(tab.progress < 100 ? "Остановить загрузку" : "Обновить страницу");
             actions.add(() -> {
-                if (saved) bookmarks.remove(tab.url);
-                else bookmarks.put(tab.url, tabLabel(tab));
-                writeEntries("bookmarks", bookmarks);
-                Toast.makeText(this, saved ? "Закладка удалена" : "Закладка добавлена", Toast.LENGTH_SHORT).show();
+                if (tab.web == null) return;
+                if (tab.progress < 100) {
+                    tab.web.stopLoading();
+                    tab.progress = 100;
+                    updateControls();
+                } else {
+                    tab.web.reload();
+                }
             });
+            if (tab.privateProfile == null) {
+                boolean saved = bookmarks.containsKey(tab.url);
+                labels.add(saved ? "Удалить закладку" : "Добавить закладку");
+                actions.add(() -> {
+                    if (saved) bookmarks.remove(tab.url);
+                    else bookmarks.put(tab.url, tabLabel(tab));
+                    writeEntries("bookmarks", bookmarks);
+                    Toast.makeText(this, saved ? "Закладка удалена" : "Закладка добавлена", Toast.LENGTH_SHORT).show();
+                });
+            }
             labels.add("Поделиться страницей");
             actions.add(() -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
                     .setType("text/plain").putExtra(Intent.EXTRA_TEXT, tab.url), null)));
@@ -1332,6 +1454,10 @@ public final class BrowserActivity extends Activity {
     }
 
     private void signInWithGoogle() {
+        signInWithGoogle(false);
+    }
+
+    private void signInWithGoogle(boolean alternate) {
         if (signInRequest != null) return;
         String clientId = getString(R.string.google_web_client_id).trim();
         if (clientId.isEmpty()) {
@@ -1340,8 +1466,17 @@ public final class BrowserActivity extends Activity {
                     .setPositiveButton("Готово", null).show();
             return;
         }
-        GetSignInWithGoogleOption option = new GetSignInWithGoogleOption.Builder(clientId).build();
-        GetCredentialRequest request = new GetCredentialRequest.Builder().addCredentialOption(option).build();
+        GetCredentialRequest.Builder requestBuilder = new GetCredentialRequest.Builder();
+        if (alternate) {
+            requestBuilder.addCredentialOption(new GetGoogleIdOption.Builder()
+                    .setServerClientId(clientId)
+                    .setFilterByAuthorizedAccounts(false)
+                    .setAutoSelectEnabled(false)
+                    .build());
+        } else {
+            requestBuilder.addCredentialOption(new GetSignInWithGoogleOption.Builder(clientId).build());
+        }
+        GetCredentialRequest request = requestBuilder.build();
         signInRequest = new CancellationSignal();
         CredentialManager.create(this).getCredentialAsync(this, request, signInRequest, this::runOnUiThread,
                 new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
@@ -1359,17 +1494,17 @@ public final class BrowserActivity extends Activity {
                             }
                         }
                         showGoogleSignInError("Google вернул ответ, из которого Escroll не смог получить профиль.",
-                                "PROFILE_RESPONSE");
+                                "PROFILE_RESPONSE", !alternate);
                     }
 
                     @Override public void onError(GetCredentialException error) {
                         signInRequest = null;
-                        if (!isFinishing() && !isDestroyed()) showGoogleCredentialError(error);
+                        if (!isFinishing() && !isDestroyed()) showGoogleCredentialError(error, alternate);
                     }
                 });
     }
 
-    private void showGoogleCredentialError(GetCredentialException error) {
+    private void showGoogleCredentialError(GetCredentialException error, boolean alternate) {
         String providerMessage = error.getMessage() == null ? "" : error.getMessage();
         String normalized = providerMessage.toLowerCase(java.util.Locale.ROOT);
         java.util.regex.Matcher status = java.util.regex.Pattern.compile("\\[([0-9]{2,6})\\]")
@@ -1387,14 +1522,15 @@ public final class BrowserActivity extends Activity {
         } else {
             message = "Сервисы Google вернули ошибку после выбора аккаунта.";
         }
-        showGoogleSignInError(message, code);
+        showGoogleSignInError(message, code, !alternate);
     }
 
-    private void showGoogleSignInError(String message, String code) {
+    private void showGoogleSignInError(String message, String code, boolean offerAlternate) {
         new AlertDialog.Builder(this).setTitle("Вход в Google не завершён")
                 .setMessage(message + "\n\nКод: " + code)
                 .setNegativeButton("Закрыть", null)
-                .setPositiveButton("Повторить", (dialog, which) -> signInWithGoogle())
+                .setPositiveButton(offerAlternate ? "Другой способ" : "Повторить",
+                        (dialog, which) -> signInWithGoogle(offerAlternate))
                 .show();
     }
 
@@ -1691,8 +1827,15 @@ public final class BrowserActivity extends Activity {
 
     private void saveTabs() {
         JSONArray urls = new JSONArray();
-        for (Tab tab : tabs) urls.put(tab.url);
-        storage.edit().putString("tabs", urls.toString()).putInt("selected", selected).apply();
+        int normalSelection = 0;
+        for (int i = 0; i < tabs.size(); i++) {
+            Tab tab = tabs.get(i);
+            if (tab.privateProfile == null) {
+                if (i <= selected) normalSelection = urls.length();
+                urls.put(tab.url);
+            }
+        }
+        storage.edit().putString("tabs", urls.toString()).putInt("selected", normalSelection).apply();
     }
 
     private void readEntries(String key, LinkedHashMap<String, String> entries) {
@@ -1726,7 +1869,10 @@ public final class BrowserActivity extends Activity {
         if (profileDrawer != null) profileDrawer.dismiss();
         if (articleSheet != null) articleSheet.dismiss();
         closeFindBar();
-        for (Tab tab : tabs) destroyWebView(tab);
+        for (Tab tab : tabs) {
+            destroyWebView(tab);
+            deletePrivateProfile(tab.privateProfile);
+        }
         super.onDestroy();
     }
 }
