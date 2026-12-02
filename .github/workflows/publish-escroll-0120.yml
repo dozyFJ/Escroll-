@@ -1,0 +1,23 @@
+name: Publish Escroll 0.1.20
+on:
+  push:
+    branches: [apk/v0.1.20]
+    paths: [.github/workflows/publish-escroll-0120.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish the Android APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk=Escroll-0.1.20-debug.apk
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/downloads/$apk" -o "$apk"
+          printf '%s  %s\n' 070d3b2a7d2c246ad2d6f5beb568a0fda0547f901cffc475ee36b7f7b396fc87 "$apk" | sha256sum --check
+          gh release create v0.1.20 "$apk" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Escroll 0.1.20" \
+            --notes "Тестовая сборка для Android 8+. Режим ассистента с подсветкой, плавающей кнопкой чата и настройкой собственного HTTPS-бэкенда."
