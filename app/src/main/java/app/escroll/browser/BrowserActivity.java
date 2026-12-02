@@ -46,6 +46,7 @@ import androidx.credentials.GetCredentialRequest;
 import androidx.credentials.GetCredentialResponse;
 import androidx.credentials.exceptions.GetCredentialCancellationException;
 import androidx.credentials.exceptions.GetCredentialException;
+import androidx.credentials.exceptions.NoCredentialException;
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException;
@@ -1084,21 +1085,50 @@ public final class BrowserActivity extends Activity {
                                 && GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(credential.getType())) {
                             try {
                                 setProfile(GoogleIdTokenCredential.createFrom(credential.getData()));
+                                Toast.makeText(BrowserActivity.this, "Вход выполнен", Toast.LENGTH_SHORT).show();
                                 return;
                             } catch (Exception error) {
                                 if (!(error instanceof GoogleIdTokenParsingException)) throw error;
                             }
                         }
-                        Toast.makeText(BrowserActivity.this, "Не удалось получить профиль Google", Toast.LENGTH_LONG).show();
+                        showGoogleSignInError("Google вернул ответ, из которого Escroll не смог получить профиль.",
+                                "PROFILE_RESPONSE");
                     }
 
                     @Override public void onError(GetCredentialException error) {
                         signInRequest = null;
-                        if (!isFinishing() && !isDestroyed() && !(error instanceof GetCredentialCancellationException)) {
-                            Toast.makeText(BrowserActivity.this, "Вход в Google недоступен", Toast.LENGTH_LONG).show();
-                        }
+                        if (!isFinishing() && !isDestroyed()) showGoogleCredentialError(error);
                     }
                 });
+    }
+
+    private void showGoogleCredentialError(GetCredentialException error) {
+        String providerMessage = error.getMessage() == null ? "" : error.getMessage();
+        String normalized = providerMessage.toLowerCase(java.util.Locale.ROOT);
+        java.util.regex.Matcher status = java.util.regex.Pattern.compile("\\[([0-9]{2,6})\\]")
+                .matcher(providerMessage);
+        String code = error.getClass().getSimpleName();
+        if (status.find()) code += " / " + status.group(1);
+
+        String message;
+        if (normalized.contains("developer console") || normalized.contains("developer_error")) {
+            message = "Google отклонил конфигурацию OAuth. Проверь Android-клиент, подпись APK и Web Client ID в том же проекте.";
+        } else if (error instanceof NoCredentialException) {
+            message = "Google не вернул доступный аккаунт. Проверь аккаунт на телефоне и доступ к приложению в Google Cloud.";
+        } else if (error instanceof GetCredentialCancellationException) {
+            message = "Google не завершил авторизацию. Если ты не отменял вход, проверь, добавлен ли выбранный аккаунт в тестовые пользователи проекта Google Cloud.";
+        } else {
+            message = "Сервисы Google вернули ошибку после выбора аккаунта.";
+        }
+        showGoogleSignInError(message, code);
+    }
+
+    private void showGoogleSignInError(String message, String code) {
+        new AlertDialog.Builder(this).setTitle("Вход в Google не завершён")
+                .setMessage(message + "\n\nКод: " + code)
+                .setNegativeButton("Закрыть", null)
+                .setPositiveButton("Повторить", (dialog, which) -> signInWithGoogle())
+                .show();
     }
 
     private void setProfile(GoogleIdTokenCredential credential) {
