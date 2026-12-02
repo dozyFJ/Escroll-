@@ -18,6 +18,16 @@ final class SmartUse {
             "^\\s*[,.;]?\\s*(?:и\\s+)?(?:найди|открой)\\s+раздел\\s+(.+)$", WORDS);
     private static final Pattern REPORT_SUFFIX = Pattern.compile(
             "\\s+и\\s+(?:объясни|расскажи|покажи|сделай|напиши)(?:\\s.*)?$", WORDS);
+    private static final String WIKI = "(?:вики|википеди[яиюе])";
+    private static final String WIKI_HOME = "https://ru.wikipedia.org/wiki/Заглавная_страница";
+    private static final Pattern WIKI_SEARCH = Pattern.compile(
+            "^(?:найди|поищи|посмотри)\\s+(?:(?:в|на|по)\\s+)?" + WIKI
+                    + "\\s+(?:(?:про|о|об)\\s+)?(.+)$", WORDS);
+    private static final Pattern WIKI_BROWSE = Pattern.compile(
+            "(?:^|\\s)(?:полазь|походи|погуляй|пройдись)\\s+(?:в|на|по)\\s+" + WIKI
+                    + "(?:\\s+(?:(?:про|о|об)\\s+)?(.+?))?[.!?]*$", WORDS);
+    private static final Pattern WIKI_OPEN = Pattern.compile(
+            "^(?:открой|зайди\\s+на)\\s+" + WIKI + "[.!?]*$", WORDS);
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?:login|logon|logout|sign[-_ ]?(?:in|up|out)|register|account|oauth|checkout|payment|deposit|purchase|place[-_ ]?bet|выход|войти|регистрац|оплат|купить|ставк)",
             WORDS);
@@ -68,6 +78,11 @@ final class SmartUse {
 
     static Command parse(String prompt) {
         String task = PREFIX.matcher(prompt).replaceFirst("").trim();
+        Matcher wikiSearch = WIKI_SEARCH.matcher(task);
+        if (wikiSearch.matches()) return openWiki(section(wikiSearch.group(1)));
+        Matcher wikiBrowse = WIKI_BROWSE.matcher(task);
+        if (wikiBrowse.find()) return openWiki(wikiBrowse.group(1) == null ? "" : section(wikiBrowse.group(1)));
+        if (WIKI_OPEN.matcher(task).matches()) return openWiki("");
         Matcher scroll = SCROLL.matcher(task);
         if (scroll.matches()) {
             return new Command(Action.SCROLL, "вверх".equalsIgnoreCase(scroll.group(1)) ? "up" : "down", "");
@@ -85,6 +100,12 @@ final class SmartUse {
         }
         String query = AssistantResearch.searchQuery(task);
         return query.isEmpty() ? null : new Command(Action.SEARCH, query, "");
+    }
+
+    private static Command openWiki(String topic) {
+        String url = topic.isEmpty() ? android.net.Uri.encode(WIKI_HOME, ":/")
+                : "https://ru.wikipedia.org/wiki/Special:Search?search=" + android.net.Uri.encode(topic);
+        return new Command(Action.OPEN, url, "");
     }
 
     private static String section(String value) {
