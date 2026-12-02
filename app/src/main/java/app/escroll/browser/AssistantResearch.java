@@ -151,7 +151,7 @@ final class AssistantResearch {
         }
     }
 
-    static String report(String prompt, List<Source> sources, String endpoint, String model) {
+    static String report(String prompt, List<Source> sources, String endpoint, String model, String apiKey) {
         if (sources.isEmpty()) return "На сайте не нашлось достаточно читаемого текста.";
         StringBuilder report = new StringBuilder("Краткая выжимка со страниц");
         for (Source source : sources) {
@@ -168,7 +168,7 @@ final class AssistantResearch {
                         .append("\n").append(limit(source.text(), 950));
             }
             try {
-                report = new StringBuilder(AssistantGateway.reply(endpoint, model,
+                report = new StringBuilder(AssistantGateway.reply(endpoint, model, apiKey,
                         Collections.singletonList(new AssistantGateway.Message(true, context.toString()))));
             } catch (IOException | org.json.JSONException | IllegalArgumentException error) {
                 report.insert(0, "Модель не ответила. Ниже текст, который удалось прочитать.\n\n");

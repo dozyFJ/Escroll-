@@ -111,6 +111,7 @@ public final class BrowserActivity extends Activity {
     private final LinkedHashMap<String, String> history = new LinkedHashMap<>();
     private final LinkedHashMap<String, String> bookmarks = new LinkedHashMap<>();
     private SharedPreferences storage;
+    private BrowserDownloads browserDownloads;
     private LinearLayout root;
     private LinearLayout toolbar;
     private Dialog profileDrawer;
@@ -206,6 +207,7 @@ public final class BrowserActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         storage = getSharedPreferences("browser", MODE_PRIVATE);
+        browserDownloads = new BrowserDownloads(this);
         try {
             installedVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
@@ -955,10 +957,21 @@ public final class BrowserActivity extends Activity {
         web.getSettings().setBuiltInZoomControls(true);
         web.getSettings().setDisplayZoomControls(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+        web.setDownloadListener((url, agent, disposition, mime, size) ->
+                browserDownloads.request(url, agent, disposition, mime, tab.privateProfile != null));
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme();
+                if (request.isForMainFrame() && "https".equalsIgnoreCase(scheme)
+                        && "accounts.google.com".equalsIgnoreCase(uri.getHost())
+                        && !tab.url.isEmpty()) {
+                    String path = uri.getPath();
+                    if (path != null && (path.contains("/oauth") || path.startsWith("/gsi/"))) {
+                        offerExternalSignIn(tab.url);
+                        return true;
+                    }
+                }
                 if ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) return false;
                 if (!request.isForMainFrame()) {
                     return !"about".equals(scheme) && !"blob".equals(scheme) && !"data".equals(scheme);
@@ -1016,6 +1029,41 @@ public final class BrowserActivity extends Activity {
             }
         });
         return web;
+    }
+
+    private void offerExternalSignIn(String site) {
+        new AlertDialog.Builder(this).setTitle("Вход через Google на сайте")
+                .setMessage("Google может отклонить вход в WebView. Открой сайт в другом браузере и начни вход заново. Сессия останется в том браузере.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Выбрать браузер", (dialog, which) -> openExternalBrowser(site))
+                .show();
+    }
+
+    private void openExternalBrowser(String address) {
+        if (!Address.isWebUrl(address)) return;
+        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(address)).addCategory(Intent.CATEGORY_BROWSABLE);
+        Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"))
+                .addCategory(Intent.CATEGORY_BROWSABLE);
+        List<android.content.pm.ResolveInfo> choices = new ArrayList<>();
+        for (android.content.pm.ResolveInfo resolved : getPackageManager().queryIntentActivities(browser,
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)) {
+            if (!getPackageName().equals(resolved.activityInfo.packageName)) choices.add(resolved);
+        }
+        if (choices.isEmpty()) {
+            Toast.makeText(this, "Другой браузер не найден", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] labels = new String[choices.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = choices.get(i).loadLabel(getPackageManager()).toString();
+        new AlertDialog.Builder(this).setTitle("Открыть в другом браузере")
+                .setItems(labels, (dialog, index) -> {
+                    android.content.pm.ActivityInfo target = choices.get(index).activityInfo;
+                    try {
+                        startActivity(view.setClassName(target.packageName, target.name));
+                    } catch (android.content.ActivityNotFoundException | SecurityException error) {
+                        Toast.makeText(this, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show();
+                    }
+                }).setNegativeButton("Отмена", null).show();
     }
 
     private void updateTabButton() {
@@ -1343,12 +1391,16 @@ public final class BrowserActivity extends Activity {
                     Toast.makeText(this, saved ? "Закладка удалена" : "Закладка добавлена", Toast.LENGTH_SHORT).show();
                 });
             }
+            labels.add("Открыть в другом браузере");
+            actions.add(() -> openExternalBrowser(tab.url));
             labels.add("Поделиться страницей");
             actions.add(() -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
                     .setType("text/plain").putExtra(Intent.EXTRA_TEXT, tab.url), null)));
         }
         labels.add("Закладки");
         actions.add(() -> showEntries("Закладки", bookmarks, true));
+        labels.add("Загрузки");
+        actions.add(() -> browserDownloads.show(tab.privateProfile != null));
         labels.add("История");
         actions.add(() -> showEntries("История", history, false));
         if (!isDefaultBrowser()) {
@@ -1919,7 +1971,10 @@ public final class BrowserActivity extends Activity {
         popup.showAsDropDown(anchor, 0, dp(4), Gravity.END);
     }
 
-    private static final String[] ASSISTANT_MODES = {"Офлайн-помощник", "OpenAI", "Claude"};
+    private static final int OPENROUTER_MODE = 3;
+    private static final String[] ASSISTANT_MODES = {
+            "Офлайн-помощник", "Свой сервер OpenAI", "Свой сервер Claude", "OpenRouter"
+    };
 
     private int assistantMode() {
         int mode = storage.getInt("assistant_mode", 0);
@@ -1930,7 +1985,7 @@ public final class BrowserActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Настройки ассистента")
                 .setSingleChoiceItems(ASSISTANT_MODES, assistantMode(), (dialog, selectedMode) -> {
                     dialog.dismiss();
-                    if (selectedMode == 1 || selectedMode == 2) configureAssistantGateway(selectedMode);
+                    if (selectedMode != 0) configureAssistantGateway(selectedMode);
                     else storage.edit().putInt("assistant_mode", selectedMode).apply();
                 })
                 .setNegativeButton("Готово", null)
@@ -1940,24 +1995,35 @@ public final class BrowserActivity extends Activity {
     private void configureAssistantGateway(int mode) {
         LinearLayout form = column();
         form.setPadding(dp(20), 0, dp(20), 0);
+        boolean openRouter = mode == OPENROUTER_MODE;
+        EditText key = new EditText(this);
+        String savedKey = openRouter ? AssistantKey.read(storage) : "";
+        if (openRouter) {
+            key.setSingleLine(true);
+            key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            key.setHint(savedKey.isEmpty() ? "API-ключ OpenRouter" : "API-ключ сохранён");
+            form.addView(key);
+        }
         EditText endpoint = new EditText(this);
         endpoint.setSingleLine(true);
         endpoint.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         endpoint.setHint("HTTPS-адрес чат-эндпоинта");
         endpoint.setText(storage.getString("assistant_endpoint_" + mode, ""));
-        form.addView(endpoint);
+        if (!openRouter) form.addView(endpoint);
 
         EditText model = new EditText(this);
         model.setSingleLine(true);
-        model.setHint("Идентификатор модели на сервере");
+        model.setHint(openRouter ? "Модель OpenRouter" : "Идентификатор модели на сервере");
         model.setText(storage.getString("assistant_model_" + mode, ""));
         form.addView(model);
         Button freeModels = new Button(this);
         freeModels.setText("Выбрать бесплатную модель");
-        form.addView(freeModels);
+        if (openRouter) form.addView(freeModels);
 
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(ASSISTANT_MODES[mode])
-                .setMessage("Нужен сервер с поддержкой OpenAI Chat Completions и выбранной модели.")
+                .setMessage(openRouter
+                        ? "Выбери модель и вставь ключ с openrouter.ai/keys. Сообщения отправляются в OpenRouter."
+                        : "Укажи адрес своего сервера Chat Completions и модель, которую он поддерживает.")
                 .setView(form).setNegativeButton("Отмена", null)
                 .setPositiveButton("Сохранить", null).create();
         dialog.show();
@@ -1989,7 +2055,8 @@ public final class BrowserActivity extends Activity {
         });
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String addressValue = endpoint.getText().toString().trim();
+            String addressValue = openRouter ? AssistantGateway.OPENROUTER_ENDPOINT
+                    : endpoint.getText().toString().trim();
             String modelValue = model.getText().toString().trim();
             try {
                 AssistantGateway.endpoint(addressValue);
@@ -1998,8 +2065,24 @@ public final class BrowserActivity extends Activity {
                 return;
             }
             if (modelValue.isEmpty() || modelValue.length() > 200) {
-                model.setError("Укажи название модели с твоего бэкенда");
+                model.setError("Укажи идентификатор модели");
                 return;
+            }
+            if (openRouter) {
+                String newKey = key.getText().toString().trim();
+                if ((newKey.isEmpty() && savedKey.isEmpty()) || (!newKey.isEmpty()
+                        && (newKey.length() > 512 || !newKey.matches("[A-Za-z0-9._-]+")))) {
+                    key.setError("Укажи API-ключ OpenRouter");
+                    return;
+                }
+                if (!newKey.isEmpty()) {
+                    try {
+                        AssistantKey.save(storage, newKey);
+                    } catch (java.security.GeneralSecurityException | java.io.IOException error) {
+                        key.setError("Android не смог сохранить ключ");
+                        return;
+                    }
+                }
             }
             storage.edit().putInt("assistant_mode", mode)
                     .putString("assistant_endpoint_" + mode, addressValue)
@@ -2020,9 +2103,12 @@ public final class BrowserActivity extends Activity {
         }
         int mode = current().privateProfile == null ? assistantMode() : 0;
         boolean online = mode != 0;
-        String endpoint = storage.getString("assistant_endpoint_" + mode, "");
+        boolean openRouter = mode == OPENROUTER_MODE;
+        String endpoint = openRouter ? AssistantGateway.OPENROUTER_ENDPOINT
+                : storage.getString("assistant_endpoint_" + mode, "");
         String model = storage.getString("assistant_model_" + mode, "");
-        if (online && (endpoint.isEmpty() || model.isEmpty())) {
+        String apiKey = openRouter ? AssistantKey.read(storage) : "";
+        if (online && (endpoint.isEmpty() || model.isEmpty() || (openRouter && apiKey.isEmpty()))) {
             configureAssistantGateway(mode);
             return;
         }
@@ -2145,7 +2231,7 @@ public final class BrowserActivity extends Activity {
                         try {
                             List<AssistantResearch.Source> sources = AssistantResearch.read(target);
                             if (Thread.currentThread().isInterrupted()) return;
-                            report = AssistantResearch.report(prompt, sources, researchEndpoint, model);
+                            report = AssistantResearch.report(prompt, sources, researchEndpoint, model, apiKey);
                         } catch (java.io.IOException error) {
                             report = "Не удалось прочитать " + target.getHost()
                                     + ". Попробуй указать точный HTTPS-адрес публичной страницы.";
@@ -2182,11 +2268,12 @@ public final class BrowserActivity extends Activity {
                     String reply;
                     boolean success;
                     try {
-                        reply = AssistantGateway.reply(endpoint, model, conversation);
+                        reply = AssistantGateway.reply(endpoint, model, apiKey, conversation);
                         success = true;
                     } catch (java.io.IOException | JSONException | IllegalArgumentException error) {
                         String detail = error.getMessage();
-                        reply = detail != null && detail.matches("Сервер вернул код [0-9]{3}")
+                        reply = detail != null && (detail.matches("Сервер вернул код [0-9]{3}")
+                                || detail.startsWith("OpenRouter "))
                                 ? detail : "Не удалось получить ответ от бэкенда.";
                         success = false;
                     }
