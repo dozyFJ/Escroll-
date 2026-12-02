@@ -20,12 +20,30 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.regex.Pattern;
 
 final class NewsFeed {
     private static final String UKRAINE = "https://news.google.com/rss?hl=uk&gl=UA&ceid=UA:uk";
     private static final String WORLD = "https://news.google.com/rss/search?q=world%20news%20when%3A1d&hl=en&gl=US&ceid=US:en";
     private static final int MAX_BYTES = 768 * 1024;
     private static final int MAX_ARTICLES = 12;
+
+    private static final Pattern ASSISTANT_REQUEST = Pattern.compile(
+            "^(?:(?:чекай|чекни|посмотри|проверь|глянь|покажи|прочитай)\\s+)?"
+                    + "(?:свежие\\s+|последние\\s+)?новости(?:\\s+(?:мира|украины))?"
+                    + "(?:\\s*[,.:]?\\s+(?:ч[её]|что)\\s+там)?[.!?]*$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    static boolean isAssistantRequest(String prompt) {
+        return ASSISTANT_REQUEST.matcher(prompt.trim()).matches();
+    }
+
+    static boolean assistantRegion(String prompt, boolean defaultGlobal) {
+        String normalized = prompt.toLowerCase(java.util.Locale.ROOT);
+        if (normalized.contains("мира")) return true;
+        if (normalized.contains("украины")) return false;
+        return defaultGlobal;
+    }
 
     static final class Article {
         final String title;

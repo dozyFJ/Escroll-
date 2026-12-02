@@ -800,11 +800,15 @@ public final class BrowserActivity extends Activity {
     }
 
     private void addArticle(LinearLayout list, NewsFeed.Article article) {
+        addArticle(list, article, () -> showArticleSheet(article));
+    }
+
+    private void addArticle(LinearLayout list, NewsFeed.Article article, Runnable open) {
         String published = android.text.format.DateUtils.getRelativeTimeSpanString(
                 article.published.toEpochMilli(), System.currentTimeMillis(),
                 android.text.format.DateUtils.MINUTE_IN_MILLIS).toString();
         String source = article.source + " · " + published;
-        Button card = button("", article.title + ", " + source, () -> showArticleSheet(article));
+        Button card = button("", article.title + ", " + source, open);
         android.text.SpannableString label = new android.text.SpannableString(article.title + "\n" + source);
         int start = article.title.length() + 1;
         label.setSpan(new android.text.style.ForegroundColorSpan(MUTED), start, label.length(), 0);
@@ -2196,6 +2200,11 @@ public final class BrowserActivity extends Activity {
                 scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
                 return;
             }
+            if (NewsFeed.isAssistantRequest(prompt)) {
+                showAssistantNews(sheet, input, messages, scroll,
+                        NewsFeed.assistantRegion(prompt, globalRecommendations));
+                return;
+            }
             List<SmartUse.Command> commands = SmartUse.queue(prompt);
             if (!commands.isEmpty()) {
                 input.setEnabled(false);
@@ -2569,6 +2578,51 @@ public final class BrowserActivity extends Activity {
             report.accept(actions + message);
             if (foreground) sheet.show();
         }
+    }
+
+    private void showAssistantNews(Dialog sheet, EditText input, LinearLayout messages, ScrollView scroll,
+            boolean global) {
+        Tab tab = current();
+        input.setEnabled(false);
+        startAssistantTask(sheet, "Загружаю новости · Стоп");
+        cancelSmartUse = () -> {
+            endAssistantTask();
+            input.setEnabled(true);
+            addAssistantMessage(messages, "Загрузка новостей остановлена.", false);
+            if (foreground) sheet.show();
+        };
+        Runnable cancellation = cancelSmartUse;
+        assistantResearchWorker = new Thread(() -> {
+            List<NewsFeed.Article> articles;
+            try {
+                articles = NewsFeed.fetch(global);
+            } catch (java.io.IOException | org.xmlpull.v1.XmlPullParserException error) {
+                articles = java.util.Collections.emptyList();
+            }
+            List<NewsFeed.Article> result = articles;
+            runOnUiThread(() -> {
+                if (assistantSheet != sheet || cancelSmartUse != cancellation || isFinishing() || isDestroyed()) return;
+                endAssistantTask();
+                input.setEnabled(true);
+                if (result.isEmpty()) {
+                    addAssistantMessage(messages, "Не удалось получить заголовки. Попробуй ещё раз.", false);
+                } else {
+                    addAssistantMessage(messages, (global ? "Мировые новости" : "Новости Украины")
+                            + " · Google Новости", false);
+                    for (int i = 0; i < Math.min(result.size(), 5); i++) {
+                        NewsFeed.Article article = result.get(i);
+                        addArticle(messages, article, () -> {
+                            if (tab != current()) return;
+                            sheet.dismiss();
+                            navigate(article.url);
+                        });
+                    }
+                }
+                if (foreground) sheet.show();
+                scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+            });
+        }, "Escroll assistant news");
+        assistantResearchWorker.start();
     }
 
     private void addAssistantMessage(LinearLayout messages, String text, boolean outgoing) {

@@ -25,7 +25,7 @@ final class AssistantResearch {
             "(?:https://)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,63}(?:/[^\\s<>\\\"«»]*)?",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern SEARCH = Pattern.compile(
-            "^(?:поищи(?:\\s+в интернете)?|найди\\s+в интернете)\\s+(.+)$",
+            "^(?:погугли|загугли|(?:поищи|найди|проверь)\\s+в\\s+(?:интернете|поиске|гугле)|поищи)\\s+(.+)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     record Source(URI url, String title, String text) {}
