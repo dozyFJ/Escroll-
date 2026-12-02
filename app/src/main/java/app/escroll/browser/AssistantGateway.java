@@ -17,6 +17,7 @@ import java.util.Collections;
 import javax.net.ssl.HttpsURLConnection;
 
 final class AssistantGateway {
+    static final String OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
     private static final int MAX_RESPONSE = 128 * 1024;
     private static final int MAX_TURNS = 12;
 
@@ -88,8 +89,12 @@ final class AssistantGateway {
         return models;
     }
 
-    static String reply(String url, String model, List<Message> messages) throws IOException, JSONException {
+    static String reply(String url, String model, String apiKey, List<Message> messages) throws IOException, JSONException {
         HttpsURLConnection connection = (HttpsURLConnection) endpoint(url).toURL().openConnection();
+        if (!apiKey.isEmpty()) {
+            if (!OPENROUTER_ENDPOINT.equals(url)) throw new IllegalArgumentException("Invalid OpenRouter endpoint");
+            connection.setRequestProperty("Authorization", "Bearer " + apiKey);
+        }
         connection.setRequestMethod("POST");
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(10000);
@@ -104,6 +109,8 @@ final class AssistantGateway {
                 output.write(body);
             }
             int status = connection.getResponseCode();
+            if (status == 401 && !apiKey.isEmpty()) throw new IOException("OpenRouter отклонил API-ключ.");
+            if (status == 429 && !apiKey.isEmpty()) throw new IOException("OpenRouter ограничил частоту запросов.");
             if (status != 200) throw new IOException("Сервер вернул код " + status);
             try (InputStream input = connection.getInputStream()) {
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
