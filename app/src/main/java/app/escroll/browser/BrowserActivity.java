@@ -2,8 +2,11 @@ package app.escroll.browser;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.database.Cursor;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
@@ -16,6 +19,8 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.Window;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -31,7 +36,9 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -91,6 +98,14 @@ public final class BrowserActivity extends Activity {
     private final LinkedHashMap<String, String> bookmarks = new LinkedHashMap<>();
     private SharedPreferences storage;
     private LinearLayout root;
+    private LinearLayout toolbar;
+    private Dialog profileDrawer;
+    private final int[] toolbarLocation = new int[2];
+    private float drawerDownX;
+    private float drawerDownY;
+    private boolean drawerSwipeFromEdge;
+    private boolean drawerSwipeOnHeader;
+    private boolean drawerSwipeConsumed;
     private FrameLayout content;
     private EditText address;
     private ProgressBar progress;
@@ -98,6 +113,7 @@ public final class BrowserActivity extends Activity {
     private Button forward;
     private Button tabButton;
     private Button reload;
+    private Button menuButton;
     private Button homeButton;
     private LinearLayout findBar;
     private EditText findQuery;
@@ -130,7 +146,11 @@ public final class BrowserActivity extends Activity {
         boolean loading;
     }
     private final ArrayList<Button> searchChips = new ArrayList<>();
+    private static final long AUTO_UPDATE_INTERVAL_MS = 60 * 60 * 1000L;
+    private static final String AUTO_UPDATE_ENABLED = "auto_update_enabled";
+    private static final String LAST_AUTO_UPDATE_CHECK = "last_auto_update_check";
     private boolean checkingUpdate;
+    private boolean manualUpdateRequested;
 
     private static final String[] SEARCH_NAMES = {"Google", "Яндекс", "DuckDuckGo", "Bing"};
     private static final String[] SEARCH_PREFIXES = {
@@ -164,6 +184,11 @@ public final class BrowserActivity extends Activity {
         if (state == null) openIntent(getIntent());
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        checkForAutomaticUpdate();
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -195,7 +220,7 @@ public final class BrowserActivity extends Activity {
         }
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
 
-        LinearLayout toolbar = new LinearLayout(this);
+        toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
         toolbar.setPadding(dp(8), dp(6), dp(8), dp(6));
         LinearLayout.LayoutParams homeParams = new LinearLayout.LayoutParams(dp(48), dp(48));
@@ -257,10 +282,10 @@ public final class BrowserActivity extends Activity {
         });
         addNav(navigation, forward);
 
-        Button menu = button("", "Меню", this::showMenu);
-        menu.setForegroundGravity(Gravity.CENTER);
-        menu.setForeground(getDrawable(R.drawable.ic_grid_menu));
-        addNav(navigation, menu);
+        menuButton = button("", "Меню", this::showMenu);
+        menuButton.setForegroundGravity(Gravity.CENTER);
+        menuButton.setForeground(getDrawable(R.drawable.ic_grid_menu));
+        addNav(navigation, menuButton);
         reload = button("↻", "Обновить", () -> {
             WebView web = current().web;
             if (web != null) {
@@ -997,16 +1022,32 @@ public final class BrowserActivity extends Activity {
         labels.add("История");
         actions.add(() -> showEntries("История", history, false));
         labels.add("Проверить обновления");
-        actions.add(this::checkForUpdate);
+        actions.add(() -> checkForUpdate(true));
+        boolean automatic = storage.getBoolean(AUTO_UPDATE_ENABLED, true);
+        labels.add(automatic ? "Автозагрузка обновлений: вкл." : "Автозагрузка обновлений: выкл.");
+        actions.add(() -> {
+            storage.edit().putBoolean(AUTO_UPDATE_ENABLED, !automatic)
+                    .remove(LAST_AUTO_UPDATE_CHECK).apply();
+            Toast.makeText(this, automatic ? "Автозагрузка выключена" : "Автозагрузка включена",
+                    Toast.LENGTH_SHORT).show();
+            if (!automatic) checkForAutomaticUpdate();
+        });
         labels.add("Цвет акцента");
         actions.add(this::showAccentPalette);
-        new AlertDialog.Builder(this).setItems(labels.toArray(new String[0]),
-                (dialog, index) -> actions.get(index).run()).show();
+        PopupMenu popup = new PopupMenu(this, menuButton, Gravity.END);
+        for (int i = 0; i < labels.size(); i++) {
+            popup.getMenu().add(0, i, i, labels.get(i));
+        }
+        popup.setOnMenuItemClickListener(item -> {
+            actions.get(item.getItemId()).run();
+            return true;
+        });
+        popup.show();
     }
 
     private void updateProfileButton() {
         String label = profileName.isEmpty() ? profileEmail : profileName;
-        profileButton.setContentDescription(label.isEmpty() ? "Войти в Google" : "Аккаунт Google, " + label);
+        profileButton.setContentDescription(label.isEmpty() ? "Профиль Escroll" : "Профиль Escroll, " + label);
         profileButton.setTextColor(accent());
         profileButton.setForeground(null);
         if (avatar != null) {
@@ -1047,18 +1088,137 @@ public final class BrowserActivity extends Activity {
         }, "Escroll profile image").start();
     }
 
-    private void showProfile() {
-        if (profileEmail.isEmpty()) {
-            signInWithGoogle();
-            return;
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (toolbar == null) return super.dispatchTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            drawerSwipeConsumed = false;
+            drawerDownX = event.getRawX();
+            drawerDownY = event.getRawY();
+            toolbar.getLocationOnScreen(toolbarLocation);
+            float left = toolbarLocation[0];
+            float top = toolbarLocation[1];
+            drawerSwipeFromEdge = drawerDownX >= left && drawerDownX <= left + dp(28);
+            drawerSwipeOnHeader = drawerDownX >= left && drawerDownX < left + toolbar.getWidth()
+                    && drawerDownY >= top && drawerDownY < top + toolbar.getHeight();
+        } else if (drawerSwipeConsumed) {
+            return true;
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            drawerSwipeOnHeader = false;
+            drawerSwipeFromEdge = false;
+        } else if (action == MotionEvent.ACTION_MOVE && !address.hasFocus() && findBar == null) {
+            float dx = event.getRawX() - drawerDownX;
+            float dy = event.getRawY() - drawerDownY;
+            if (Math.abs(dy) > dp(22) && Math.abs(dy) >= Math.abs(dx)) {
+                drawerSwipeOnHeader = false;
+                drawerSwipeFromEdge = false;
+            }
+            boolean inward = drawerSwipeFromEdge && dx > dp(56);
+            boolean leftward = drawerSwipeOnHeader && dx < -dp(56);
+            if ((inward || leftward) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+                drawerSwipeConsumed = true;
+                showProfile();
+                return true;
+            }
         }
-        String account = profileName.isEmpty() ? profileEmail : profileName + "\n" + profileEmail;
-        new AlertDialog.Builder(this).setTitle("Аккаунт Google")
-                .setMessage(account)
-                .setPositiveButton("Сменить аккаунт", (dialog, which) -> signInWithGoogle())
-                .setNeutralButton("Выйти из Escroll", (dialog, which) -> clearProfile())
-                .setNegativeButton("Готово", null)
-                .show();
+        return super.dispatchTouchEvent(event);
+    }
+
+    private void showProfile() {
+        if (profileDrawer != null || isFinishing() || isDestroyed()) return;
+        dismissKeyboard();
+        Dialog drawer = new Dialog(this);
+        drawer.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        drawer.setCanceledOnTouchOutside(true);
+        drawer.setOnDismissListener(dialog -> {
+            if (profileDrawer == drawer) profileDrawer = null;
+        });
+        profileDrawer = drawer;
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(BACKGROUND);
+        LinearLayout panel = column();
+        panel.setPadding(dp(20), dp(16), dp(20), dp(24));
+        scroll.addView(panel);
+
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Профиль Escroll");
+        title.setTextColor(TEXT);
+        title.setTextSize(20);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        heading.addView(button("×", "Закрыть профиль", drawer::dismiss),
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
+        panel.addView(heading);
+
+        ImageView portrait = new ImageView(this);
+        portrait.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if (avatar != null) {
+            RoundedBitmapDrawable drawable = RoundedBitmapDrawableFactory.create(getResources(), avatar);
+            drawable.setCircular(true);
+            portrait.setImageDrawable(drawable);
+        } else {
+            portrait.setBackground(surface(32, true));
+            portrait.setImageResource(R.drawable.ic_profile);
+            portrait.setScaleType(ImageView.ScaleType.CENTER);
+            portrait.setImageTintList(ColorStateList.valueOf(accent()));
+        }
+        LinearLayout.LayoutParams portraitParams = new LinearLayout.LayoutParams(dp(64), dp(64));
+        portraitParams.topMargin = dp(18);
+        panel.addView(portrait, portraitParams);
+
+        boolean signedIn = !profileEmail.isEmpty();
+        TextView account = new TextView(this);
+        account.setText(signedIn && !profileName.isEmpty() ? profileName : "Аккаунт Google");
+        account.setTextColor(TEXT);
+        account.setTextSize(17);
+        account.setPadding(0, dp(12), 0, dp(4));
+        panel.addView(account);
+        if (signedIn) {
+            TextView email = new TextView(this);
+            email.setText(profileEmail);
+            email.setTextColor(MUTED);
+            email.setTextSize(14);
+            panel.addView(email);
+        }
+        addProfileAction(panel, signedIn ? "Сменить аккаунт" : "Войти в Google", () -> {
+            drawer.dismiss();
+            signInWithGoogle();
+        });
+        if (signedIn) {
+            addProfileAction(panel, "Выйти из Escroll", () -> {
+                drawer.dismiss();
+                clearProfile();
+            });
+        }
+
+        drawer.setContentView(scroll);
+        Window window = drawer.getWindow();
+        window.setBackgroundDrawableResource(android.R.color.transparent);
+        window.setGravity(Gravity.LEFT | Gravity.TOP);
+        window.setDimAmount(0.42f);
+        window.setWindowAnimations(R.style.ProfileDrawerAnimation);
+        drawer.show();
+        int screenWidth = getResources().getConfiguration().screenWidthDp;
+        window.setLayout(dp(Math.min(320, screenWidth - 40)), ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+
+    private void addProfileAction(LinearLayout panel, String label, Runnable action) {
+        Button item = button(label, label, action);
+        item.setTextSize(15);
+        item.setTextColor(accent());
+        item.setBackground(surface(18, true));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(12);
+        item.setMinHeight(dp(48));
+        panel.addView(item, params);
     }
 
     private void signInWithGoogle() {
@@ -1149,56 +1309,106 @@ public final class BrowserActivity extends Activity {
         updateProfileButton();
     }
 
-    private void checkForUpdate() {
+    private void checkForAutomaticUpdate() {
+        if (!storage.getBoolean(AUTO_UPDATE_ENABLED, true)) return;
+        long now = System.currentTimeMillis();
+        long elapsed = now - storage.getLong(LAST_AUTO_UPDATE_CHECK, 0);
+        if (elapsed >= 0 && elapsed < AUTO_UPDATE_INTERVAL_MS) return;
+        storage.edit().putLong(LAST_AUTO_UPDATE_CHECK, now).apply();
+        checkForUpdate(false);
+    }
+
+    private void checkForUpdate(boolean manual) {
+        if (manual) {
+            manualUpdateRequested = true;
+            Toast.makeText(this, "Проверяю обновления…", Toast.LENGTH_SHORT).show();
+        }
         if (checkingUpdate) return;
         checkingUpdate = true;
-        Toast.makeText(this, "Проверяю обновления…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             try {
                 String installed = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
                 ReleaseUpdate update = ReleaseUpdate.check(installed);
                 runOnUiThread(() -> showUpdate(update));
             } catch (java.io.IOException | JSONException | android.content.pm.PackageManager.NameNotFoundException error) {
-                runOnUiThread(() -> {
-                    checkingUpdate = false;
-                    if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(this, "Не удалось проверить обновления", Toast.LENGTH_LONG).show();
-                    }
-                });
+                runOnUiThread(() -> showUpdate(null));
             }
         }, "Escroll update check").start();
     }
 
     private void showUpdate(ReleaseUpdate update) {
         checkingUpdate = false;
+        boolean manual = manualUpdateRequested;
+        manualUpdateRequested = false;
         if (isFinishing() || isDestroyed()) return;
-        if (update.message != null) {
-            Toast.makeText(this, update.message, Toast.LENGTH_LONG).show();
+        if (update == null || update.message != null) {
+            if (manual) {
+                String message = update == null ? "Не удалось проверить обновления" : update.message;
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+
+        if (!manual) {
+            if (storage.getBoolean(AUTO_UPDATE_ENABLED, true)) downloadUpdate(update, false);
             return;
         }
         new AlertDialog.Builder(this).setTitle("Escroll " + update.version)
                 .setMessage("Доступна новая версия. Скачать APK через Android?")
                 .setNegativeButton("Отмена", null)
-                .setPositiveButton("Скачать", (dialog, which) -> downloadUpdate(update))
+                .setPositiveButton("Скачать", (dialog, which) -> downloadUpdate(update, true))
                 .show();
     }
 
-    private void downloadUpdate(ReleaseUpdate update) {
-        android.app.DownloadManager manager = getSystemService(android.app.DownloadManager.class);
-        android.app.DownloadManager.Request request = new android.app.DownloadManager.Request(Uri.parse(update.apkUrl))
-                .setTitle("Escroll " + update.version)
-                .setMimeType("application/vnd.android.package-archive")
-                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-        if (Build.VERSION.SDK_INT >= 29) {
-            request.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS,
-                    "Escroll-" + update.version + ".apk");
+    private void downloadUpdate(ReleaseUpdate update, boolean manual) {
+        DownloadManager manager = getSystemService(DownloadManager.class);
+        if (manager == null) {
+            showUpdateDownloadMessage("Системные загрузки недоступны", manual);
+            return;
         }
+        String idKey = "ota_download_" + update.version;
         try {
-            manager.enqueue(request);
-            Toast.makeText(this, "APK загружается", Toast.LENGTH_SHORT).show();
+            long previousId = storage.getLong(idKey, -1);
+            if (previousId != -1) {
+                int status = getUpdateDownloadStatus(manager, previousId);
+                if (status == DownloadManager.STATUS_SUCCESSFUL && manager.getUriForDownloadedFile(previousId) != null) {
+                    showUpdateDownloadMessage("APK уже скачан. Открой его в разделе «Загрузки».", manual);
+                    return;
+                }
+                if (status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_RUNNING
+                        || status == DownloadManager.STATUS_PAUSED) {
+                    showUpdateDownloadMessage("APK уже в очереди загрузок", manual);
+                    return;
+                }
+            }
+
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(update.apkUrl))
+                    .setTitle("Escroll " + update.version)
+                    .setMimeType("application/vnd.android.package-archive")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            if (Build.VERSION.SDK_INT >= 29) {
+                request.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS,
+                        "Escroll-" + update.version + ".apk");
+            }
+            long id = manager.enqueue(request);
+            storage.edit().putLong(idKey, id).apply();
+            Toast.makeText(this, "Скачивается Escroll " + update.version, Toast.LENGTH_SHORT).show();
         } catch (IllegalArgumentException | IllegalStateException | SecurityException error) {
-            Toast.makeText(this, "Не удалось начать загрузку APK", Toast.LENGTH_LONG).show();
+            showUpdateDownloadMessage("Не удалось начать загрузку APK", manual);
         }
+    }
+
+    private int getUpdateDownloadStatus(DownloadManager manager, long id) {
+        try (Cursor cursor = manager.query(new DownloadManager.Query().setFilterById(id))) {
+            if (cursor != null && cursor.moveToFirst()) {
+                return cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+            }
+            return -1;
+        }
+    }
+
+    private void showUpdateDownloadMessage(String message, boolean manual) {
+        if (manual) Toast.makeText(this, message, Toast.LENGTH_LONG).show();
     }
 
     private void showAccentPalette() {
@@ -1307,6 +1517,7 @@ public final class BrowserActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (signInRequest != null) signInRequest.cancel();
+        if (profileDrawer != null) profileDrawer.dismiss();
         closeFindBar();
         for (Tab tab : tabs) destroyWebView(tab);
         super.onDestroy();

@@ -7,4 +7,8 @@
         <item name="android:navigationBarColor">#101318</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+    <style name="ProfileDrawerAnimation">
+        <item name="android:windowEnterAnimation">@anim/profile_drawer_enter</item>
+        <item name="android:windowExitAnimation">@anim/profile_drawer_exit</item>
+    </style>
 </resources>
