@@ -1,0 +1,23 @@
+name: Publish Escroll 0.1.17
+on:
+  push:
+    branches: [apk/v0.1.17]
+    paths: [.github/workflows/publish-escroll-0117.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish the Android APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk=Escroll-0.1.17-debug.apk
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/downloads/$apk" -o "$apk"
+          printf '%s  %s\n' 777da9ffcbc6d6f6c1b265ea8c65eba4c7c24b524448f543da34433a85832a3a "$apk" | sha256sum --check
+          gh release create v0.1.17 "$apk" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Escroll 0.1.17" \
+            --notes "Тестовая сборка для Android 8+. Статьи из обеих лент открываются в нижней панели. В Escroll теперь видны проверка и ход загрузки OTA, а после загрузки доступна кнопка установки."
