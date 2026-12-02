@@ -236,7 +236,7 @@ public final class BrowserActivity extends Activity {
         LinearLayout navigation = new LinearLayout(this);
         navigation.setGravity(Gravity.CENTER_VERTICAL);
         navigation.setPadding(dp(4), 0, dp(4), 0);
-        navigation.setBackground(surface(26, true));
+        navigation.setBackgroundColor(SURFACE);
         back = button("‹", "Назад", this::goBackInTab);
         addNav(navigation, back);
         forward = button("›", "Вперёд", () -> {
@@ -275,9 +275,7 @@ public final class BrowserActivity extends Activity {
             }
         });
         addNav(navigation, reload);
-        LinearLayout.LayoutParams dockParams = new LinearLayout.LayoutParams(-1, dp(52));
-        dockParams.setMargins(dp(12), dp(6), dp(12), dp(8));
-        root.addView(navigation, dockParams);
+        root.addView(navigation, new LinearLayout.LayoutParams(-1, dp(52)));
         setContentView(root);
         root.requestFocus();
     }
