@@ -1,0 +1,28 @@
+plugins {
+    id 'com.android.application' version '8.8.2'
+}
+
+android {
+    namespace 'app.escroll.browser'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'app.escroll.browser'
+        resValue "string", "google_web_client_id", providers.gradleProperty("escrollGoogleWebClientId").getOrElse("")
+        minSdk 26
+        targetSdk 35
+        versionCode 12
+        versionName '0.1.11'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.credentials:credentials:1.5.0'
+    implementation 'androidx.credentials:credentials-play-services-auth:1.5.0'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
+}
