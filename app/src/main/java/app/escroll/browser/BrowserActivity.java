@@ -2209,7 +2209,7 @@ public final class BrowserActivity extends Activity {
             }
             if (SmartUse.explicitlyRequested(prompt)) {
                 addAssistantMessage(messages, "Попробуй «Smart Use: открой example.org», «прокрути вниз», "
-                        + "«открой ссылку Правила» или «поищи в интернете …».", false);
+                        + "«открой ссылку Правила», «полазь по вики» или «найди в Википедии про космос».", false);
                 scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
                 return;
             }
