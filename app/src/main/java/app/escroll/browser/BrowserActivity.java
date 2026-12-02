@@ -140,7 +140,6 @@ public final class BrowserActivity extends Activity {
     private Button back;
     private Button forward;
     private Button tabButton;
-    private Button menuButton;
     private Button homeButton;
     private Button incognitoButton;
     private LinearLayout findBar;
@@ -356,7 +355,7 @@ public final class BrowserActivity extends Activity {
         setAssistantIcon(assistantButton, R.drawable.ic_assistant, accent());
         addToolbarButton(toolbar, assistantButton);
         addToolbarButton(toolbar, profileButton);
-        menuButton = button("", "Меню", this::showMenu);
+        Button menuButton = button("", "Меню", this::showMenu);
         menuButton.setForegroundGravity(Gravity.CENTER);
         menuButton.setForeground(getDrawable(R.drawable.ic_grid_menu));
         addToolbarButton(toolbar, menuButton);
@@ -1368,21 +1367,21 @@ public final class BrowserActivity extends Activity {
         root.requestFocus();
     }
 
+    private record MenuAction(String label, Runnable run) {}
+
     private void showMenu() {
         Tab tab = current();
-        ArrayList<String> labels = new ArrayList<>();
-        ArrayList<Runnable> actions = new ArrayList<>();
-        labels.add("Новая вкладка");
-        actions.add(this::addTab);
+        List<MenuAction> browser = java.util.Arrays.asList(
+                new MenuAction("Новая вкладка", this::addTab),
+                new MenuAction("Закладки", () -> showEntries("Закладки", bookmarks, true)),
+                new MenuAction("Загрузки", () -> browserDownloads.show(tab.privateProfile != null)),
+                new MenuAction("История", () -> showEntries("История", history, false)));
+        ArrayList<MenuAction> page = new ArrayList<>();
         if (!tab.url.isEmpty()) {
-            labels.add("Найти на странице");
-            actions.add(this::showFindBar);
-            labels.add("Скрыть элемент");
-            actions.add(() -> pickPageElement(tab.web));
-            labels.add("Вернуть скрытое");
-            actions.add(() -> restorePageElement(tab.web));
-            labels.add(tab.progress < 100 ? "Остановить загрузку" : "Обновить страницу");
-            actions.add(() -> {
+            page.add(new MenuAction("Найти на странице", this::showFindBar));
+            page.add(new MenuAction("Скрыть элемент", () -> pickPageElement(tab.web)));
+            page.add(new MenuAction("Вернуть скрытое", () -> restorePageElement(tab.web)));
+            page.add(new MenuAction(tab.progress < 100 ? "Остановить загрузку" : "Обновить страницу", () -> {
                 if (tab.web == null) return;
                 if (tab.progress < 100) {
                     tab.web.stopLoading();
@@ -1391,57 +1390,122 @@ public final class BrowserActivity extends Activity {
                 } else {
                     tab.web.reload();
                 }
-            });
+            }));
             if (tab.privateProfile == null) {
                 boolean saved = bookmarks.containsKey(tab.url);
-                labels.add(saved ? "Удалить закладку" : "Добавить закладку");
-                actions.add(() -> {
+                page.add(new MenuAction(saved ? "Удалить закладку" : "Добавить закладку", () -> {
                     if (saved) bookmarks.remove(tab.url);
                     else bookmarks.put(tab.url, tabLabel(tab));
                     writeEntries("bookmarks", bookmarks);
                     Toast.makeText(this, saved ? "Закладка удалена" : "Закладка добавлена", Toast.LENGTH_SHORT).show();
-                });
+                }));
             }
-            labels.add("Открыть в другом браузере");
-            actions.add(() -> openExternalBrowser(tab.url));
-            labels.add("Поделиться страницей");
-            actions.add(() -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
-                    .setType("text/plain").putExtra(Intent.EXTRA_TEXT, tab.url), null)));
+            page.add(new MenuAction("Открыть в другом браузере", () -> openExternalBrowser(tab.url)));
+            page.add(new MenuAction("Поделиться страницей", () -> startActivity(Intent.createChooser(
+                    new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, tab.url), null))));
         }
-        labels.add("Закладки");
-        actions.add(() -> showEntries("Закладки", bookmarks, true));
-        labels.add("Загрузки");
-        actions.add(() -> browserDownloads.show(tab.privateProfile != null));
-        labels.add("История");
-        actions.add(() -> showEntries("История", history, false));
+
+        ArrayList<MenuAction> settings = new ArrayList<>();
         if (!isDefaultBrowser()) {
-            labels.add("Сделать основным браузером");
-            actions.add(this::requestDefaultBrowser);
+            settings.add(new MenuAction("Сделать основным браузером", this::requestDefaultBrowser));
         }
-        labels.add("Проверить обновления");
-        actions.add(() -> checkForUpdate(true));
+        settings.add(new MenuAction("Проверить обновления", () -> checkForUpdate(true)));
         boolean automatic = storage.getBoolean(AUTO_UPDATE_ENABLED, true);
-        labels.add(automatic ? "Автозагрузка обновлений: вкл." : "Автозагрузка обновлений: выкл.");
-        actions.add(() -> {
+        settings.add(new MenuAction(automatic ? "Автозагрузка обновлений: вкл." : "Автозагрузка обновлений: выкл.", () -> {
             storage.edit().putBoolean(AUTO_UPDATE_ENABLED, !automatic)
                     .remove(LAST_AUTO_UPDATE_CHECK).apply();
             Toast.makeText(this, automatic ? "Автозагрузка выключена" : "Автозагрузка включена",
                     Toast.LENGTH_SHORT).show();
             if (!automatic) checkForAutomaticUpdate();
-        });
-        labels.add("Настройки ассистента");
-        actions.add(this::showAssistantSettings);
-        labels.add("Цвет акцента");
-        actions.add(this::showAccentPalette);
-        PopupMenu popup = new PopupMenu(this, menuButton, Gravity.END);
-        for (int i = 0; i < labels.size(); i++) {
-            popup.getMenu().add(0, i, i, labels.get(i));
+        }));
+        settings.add(new MenuAction("Настройки ассистента", this::showAssistantSettings));
+        settings.add(new MenuAction("Цвет акцента", this::showAccentPalette));
+
+        dismissKeyboard();
+        Dialog sheet = new Dialog(this);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        sheet.setCanceledOnTouchOutside(true);
+        LinearLayout panel = column();
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(BACKGROUND);
+        int corner = dp(26);
+        background.setCornerRadii(new float[]{corner, corner, corner, corner, 0, 0, 0, 0});
+        panel.setBackground(background);
+        panel.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Меню");
+        title.setTextColor(TEXT);
+        title.setTextSize(20);
+        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        addToolbarButton(heading, button("×", "Закрыть меню", sheet::dismiss));
+        panel.addView(heading);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setPadding(0, dp(6), 0, dp(10));
+        panel.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout items = column();
+        scroll.addView(items, new ScrollView.LayoutParams(-1, -2));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        String[] sections = {"Браузер", "Страница", "Настройки"};
+        List<List<MenuAction>> content = java.util.Arrays.asList(browser, page, settings);
+        for (int i = 0; i < sections.length; i++) {
+            int index = i;
+            Button pill = button(sections[i], sections[i], () -> {
+                renderMenuSection(sheet, header, items, content.get(index), index);
+                scroll.scrollTo(0, 0);
+            });
+            pill.setTextSize(13);
+            pill.setSingleLine(true);
+            pill.setPadding(dp(4), 0, dp(4), 0);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(44), 1);
+            if (i > 0) params.setMarginStart(dp(6));
+            header.addView(pill, params);
         }
-        popup.setOnMenuItemClickListener(item -> {
-            actions.get(item.getItemId()).run();
-            return true;
-        });
-        popup.show();
+        renderMenuSection(sheet, header, items, browser, 0);
+        sheet.setContentView(panel);
+        Window window = sheet.getWindow();
+        window.setBackgroundDrawableResource(android.R.color.transparent);
+        window.setGravity(Gravity.BOTTOM);
+        window.setDimAmount(0.38f);
+        window.setWindowAnimations(R.style.ArticleSheetAnimation);
+        sheet.show();
+        int screenHeight = getResources().getConfiguration().screenHeightDp;
+        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, dp(Math.min(460, Math.round(screenHeight * 0.72f))));
+    }
+
+    private void renderMenuSection(Dialog sheet, LinearLayout header, LinearLayout items,
+            List<MenuAction> actions, int selected) {
+        for (int i = 0; i < header.getChildCount(); i++) {
+            Button pill = (Button) header.getChildAt(i);
+            boolean active = i == selected;
+            pill.setSelected(active);
+            pill.setTextColor(active ? accent() : TEXT);
+            pill.setBackground(surface(24, active));
+        }
+        items.removeAllViews();
+        if (actions.isEmpty()) {
+            addHomeHeading(items, "Открой сайт, чтобы увидеть действия со страницей", 8);
+            return;
+        }
+        for (MenuAction action : actions) {
+            Button row = button(action.label(), action.label(), () -> {
+                sheet.dismiss();
+                action.run().run();
+            });
+            row.setTextSize(15);
+            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16), dp(8), dp(16), dp(8));
+            row.setMinHeight(dp(48));
+            row.setBackground(surface(18, false));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.bottomMargin = dp(6);
+            items.addView(row, params);
+        }
     }
 
     private void updateProfileButton() {
