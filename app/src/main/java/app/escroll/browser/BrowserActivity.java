@@ -91,7 +91,8 @@ public final class BrowserActivity extends Activity {
             new Accent("Голубой", 0xff8bcaff),
             new Accent("Лавандовый", 0xffc7adff),
             new Accent("Персиковый", 0xffffb48e),
-            new Accent("Розовый", 0xffffa9d2)
+            new Accent("Розовый", 0xffffa9d2),
+            new Accent("Красный", 0xffff6268)
     };
 
     private static final class Accent {
