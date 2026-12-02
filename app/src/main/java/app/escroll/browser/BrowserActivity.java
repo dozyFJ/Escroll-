@@ -43,6 +43,8 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.PopupWindow;
+import android.widget.Switch;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -112,6 +114,11 @@ public final class BrowserActivity extends Activity {
     private LinearLayout toolbar;
     private Dialog profileDrawer;
     private Dialog articleSheet;
+    private Dialog assistantSheet;
+    private PopupWindow assistantPopup;
+    private FrameLayout contentFrame;
+    private Button assistantButton;
+    private Button assistantChatButton;
     private final int[] toolbarLocation = new int[2];
     private float drawerDownX;
     private float drawerDownY;
@@ -275,6 +282,7 @@ public final class BrowserActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (articleSheet != null) articleSheet.dismiss();
+        if (assistantSheet != null) assistantSheet.dismiss();
         openIntent(intent);
     }
 
@@ -330,6 +338,9 @@ public final class BrowserActivity extends Activity {
         profileButton = button("", "Аккаунт Google", this::showProfile);
         profileButton.setTextSize(17);
         updateProfileButton();
+        assistantButton = button("", "Режим ассистента", view -> showAssistantControls(view));
+        setAssistantIcon(assistantButton, R.drawable.ic_assistant, accent());
+        addToolbarButton(toolbar, assistantButton);
         addToolbarButton(toolbar, profileButton);
         menuButton = button("", "Меню", this::showMenu);
         menuButton.setForegroundGravity(Gravity.CENTER);
@@ -342,8 +353,23 @@ public final class BrowserActivity extends Activity {
         root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
         buildUpdatePanel();
 
+        contentFrame = new FrameLayout(this);
         content = new FrameLayout(this);
-        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        contentFrame.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        assistantChatButton = button("", "Открыть чат Escroll", this::showAssistantSheet);
+        setAssistantIcon(assistantChatButton, R.drawable.ic_assistant_chat, BACKGROUND);
+        GradientDrawable chatBackground = new GradientDrawable();
+        chatBackground.setColor(accent());
+        chatBackground.setCornerRadius(dp(28));
+        assistantChatButton.setBackground(chatBackground);
+        assistantChatButton.setElevation(dp(6));
+        FrameLayout.LayoutParams chatParams = new FrameLayout.LayoutParams(dp(54), dp(54),
+                Gravity.BOTTOM | Gravity.END);
+        chatParams.setMarginEnd(dp(14));
+        chatParams.bottomMargin = dp(14);
+        contentFrame.addView(assistantChatButton, chatParams);
+        root.addView(contentFrame, new LinearLayout.LayoutParams(-1, 0, 1));
+        updateAssistantControls();
         LinearLayout navigation = new LinearLayout(this);
         navigation.setGravity(Gravity.CENTER_VERTICAL);
         navigation.setPadding(dp(4), 0, dp(4), 0);
@@ -1225,7 +1251,7 @@ public final class BrowserActivity extends Activity {
                 else hideKeyboard(findQuery);
                 return true;
             });
-            root.addView(findBar, root.indexOfChild(content));
+            root.addView(findBar, root.indexOfChild(contentFrame));
         }
         EditText query = findQuery;
         query.requestFocus();
@@ -1316,6 +1342,8 @@ public final class BrowserActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
             if (!automatic) checkForAutomaticUpdate();
         });
+        labels.add("Настройки ассистента");
+        actions.add(this::showAssistantSettings);
         labels.add("Цвет акцента");
         actions.add(this::showAccentPalette);
         PopupMenu popup = new PopupMenu(this, menuButton, Gravity.END);
@@ -1805,6 +1833,288 @@ public final class BrowserActivity extends Activity {
         }
     }
 
+    private static final String ASSISTANT_OVERLAY_ENABLED = "assistant_overlay_enabled";
+
+    private void setAssistantIcon(Button button, int resource, int color) {
+        android.graphics.drawable.Drawable icon = getDrawable(resource).mutate();
+        icon.setTint(color);
+        button.setForegroundGravity(Gravity.CENTER);
+        button.setForeground(icon);
+    }
+
+    private void updateAssistantControls() {
+        boolean enabled = storage.getBoolean(ASSISTANT_OVERLAY_ENABLED, false);
+        assistantButton.setSelected(enabled);
+        assistantButton.setContentDescription(enabled ? "Режим ассистента, включён" : "Режим ассистента, выключен");
+        assistantButton.setBackground(surface(24, enabled));
+        assistantChatButton.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        if (!enabled) {
+            content.setForeground(null);
+            return;
+        }
+        GradientDrawable outline = new GradientDrawable();
+        outline.setColor(android.graphics.Color.TRANSPARENT);
+        outline.setStroke(dp(2), accent());
+        content.setForeground(outline);
+    }
+
+    private void showAssistantControls(View anchor) {
+        if (assistantPopup != null) return;
+        LinearLayout items = column();
+        items.setPadding(dp(14), dp(8), dp(14), dp(8));
+        Switch active = new Switch(this);
+        active.setText("Режим ассистента");
+        active.setTextColor(TEXT);
+        active.setTextSize(15);
+        active.setMinHeight(dp(48));
+        active.setChecked(storage.getBoolean(ASSISTANT_OVERLAY_ENABLED, false));
+        items.addView(active, new LinearLayout.LayoutParams(-1, -2));
+
+        int screenWidth = getResources().getConfiguration().screenWidthDp;
+        PopupWindow popup = new PopupWindow(items, dp(Math.min(256, screenWidth - 16)), -2, true);
+        popup.setBackgroundDrawable(surface(18, true));
+        popup.setOutsideTouchable(true);
+        popup.setElevation(dp(8));
+        popup.setOnDismissListener(() -> {
+            if (assistantPopup == popup) assistantPopup = null;
+        });
+        assistantPopup = popup;
+        active.setOnCheckedChangeListener((view, enabled) -> {
+            storage.edit().putBoolean(ASSISTANT_OVERLAY_ENABLED, enabled).apply();
+            updateAssistantControls();
+            popup.dismiss();
+        });
+
+        Button settings = button("Настройки", "Настройки ассистента", () -> {
+            popup.dismiss();
+            showAssistantSettings();
+        });
+        settings.setTextSize(15);
+        settings.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        items.addView(settings, new LinearLayout.LayoutParams(-1, dp(48)));
+        popup.showAsDropDown(anchor, 0, dp(4), Gravity.END);
+    }
+
+    private static final String[] ASSISTANT_MODES = {"Офлайн-помощник", "OpenAI", "Claude"};
+
+    private int assistantMode() {
+        int mode = storage.getInt("assistant_mode", 0);
+        return mode >= 0 && mode < ASSISTANT_MODES.length ? mode : 0;
+    }
+
+    private void showAssistantSettings() {
+        new AlertDialog.Builder(this).setTitle("Настройки ассистента")
+                .setSingleChoiceItems(ASSISTANT_MODES, assistantMode(), (dialog, selectedMode) -> {
+                    dialog.dismiss();
+                    if (selectedMode == 1 || selectedMode == 2) configureAssistantGateway(selectedMode);
+                    else storage.edit().putInt("assistant_mode", selectedMode).apply();
+                })
+                .setNegativeButton("Готово", null)
+                .show();
+    }
+
+    private void configureAssistantGateway(int mode) {
+        LinearLayout form = column();
+        form.setPadding(dp(20), 0, dp(20), 0);
+        EditText endpoint = new EditText(this);
+        endpoint.setSingleLine(true);
+        endpoint.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        endpoint.setHint("HTTPS-адрес чат-эндпоинта");
+        endpoint.setText(storage.getString("assistant_endpoint_" + mode, ""));
+        form.addView(endpoint);
+
+        EditText model = new EditText(this);
+        model.setSingleLine(true);
+        model.setHint("Идентификатор модели на сервере");
+        model.setText(storage.getString("assistant_model_" + mode, ""));
+        form.addView(model);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(ASSISTANT_MODES[mode])
+                .setMessage("Бэкенд должен поддерживать формат OpenAI Chat Completions.")
+                .setView(form).setNegativeButton("Отмена", null)
+                .setPositiveButton("Сохранить", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String addressValue = endpoint.getText().toString().trim();
+            String modelValue = model.getText().toString().trim();
+            try {
+                AssistantGateway.endpoint(addressValue);
+            } catch (IllegalArgumentException error) {
+                endpoint.setError("Нужен HTTPS-адрес без логина, параметров и фрагмента");
+                return;
+            }
+            if (modelValue.isEmpty() || modelValue.length() > 200) {
+                model.setError("Укажи название модели с твоего бэкенда");
+                return;
+            }
+            storage.edit().putInt("assistant_mode", mode)
+                    .putString("assistant_endpoint_" + mode, addressValue)
+                    .putString("assistant_model_" + mode, modelValue).apply();
+            dialog.dismiss();
+        });
+    }
+
+    private void showAssistantSheet() {
+        if (assistantSheet != null || isFinishing() || isDestroyed()) return;
+        int mode = current().privateProfile == null ? assistantMode() : 0;
+        boolean online = mode != 0;
+        String endpoint = storage.getString("assistant_endpoint_" + mode, "");
+        String model = storage.getString("assistant_model_" + mode, "");
+        if (online && (endpoint.isEmpty() || model.isEmpty())) {
+            configureAssistantGateway(mode);
+            return;
+        }
+        dismissKeyboard();
+        Dialog sheet = new Dialog(this);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        sheet.setCanceledOnTouchOutside(true);
+        assistantSheet = sheet;
+        sheet.setOnDismissListener(dialog -> {
+            if (assistantSheet == sheet) assistantSheet = null;
+        });
+
+        LinearLayout panel = column();
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(BACKGROUND);
+        int corner = dp(24);
+        background.setCornerRadii(new float[]{corner, corner, corner, corner, 0, 0, 0, 0});
+        panel.setBackground(background);
+        panel.setPadding(dp(14), dp(10), dp(14), dp(12));
+        panel.setFocusableInTouchMode(true);
+
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(online ? "Ассистент Escroll · " + ASSISTANT_MODES[mode] : "Ассистент Escroll · офлайн");
+        title.setTextColor(TEXT);
+        title.setTextSize(17);
+        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        addToolbarButton(heading, button("×", "Закрыть ассистента", sheet::dismiss));
+        panel.addView(heading);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout messages = column();
+        messages.setPadding(0, dp(8), 0, dp(8));
+        scroll.addView(messages);
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        addAssistantMessage(messages, online ? "Сообщения отправляются на настроенный сервер."
+                : OfflineAssistant.HELP, false);
+        ArrayList<AssistantGateway.Message> conversation = new ArrayList<>();
+
+        LinearLayout composer = new LinearLayout(this);
+        composer.setGravity(Gravity.CENTER_VERTICAL);
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setTextColor(TEXT);
+        input.setHintTextColor(MUTED);
+        input.setTextSize(15);
+        input.setHint("Сообщение");
+        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        input.setFilters(new android.text.InputFilter[]{ new android.text.InputFilter.LengthFilter(600) });
+        input.setPadding(dp(14), 0, dp(12), 0);
+        input.setBackground(surface(24, false));
+        composer.addView(input, new LinearLayout.LayoutParams(0, dp(48), 1));
+
+        Runnable send = () -> {
+            if (!input.isEnabled()) return;
+            String prompt = input.getText().toString().trim();
+            if (prompt.isEmpty()) return;
+            input.setText("");
+            addAssistantMessage(messages, prompt, true);
+            if (online) {
+                input.setEnabled(false);
+                conversation.add(new AssistantGateway.Message(true, prompt));
+                scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                new Thread(() -> {
+                    String reply;
+                    boolean success;
+                    try {
+                        reply = AssistantGateway.reply(endpoint, model, conversation);
+                        success = true;
+                    } catch (java.io.IOException | JSONException | IllegalArgumentException error) {
+                        String detail = error.getMessage();
+                        reply = detail != null && detail.matches("Сервер вернул код [0-9]{3}")
+                                ? detail : "Не удалось получить ответ от бэкенда.";
+                        success = false;
+                    }
+                    String answer = reply;
+                    boolean received = success;
+                    runOnUiThread(() -> {
+                        if (assistantSheet != sheet || isFinishing() || isDestroyed()) return;
+                        if (received) {
+                            conversation.add(new AssistantGateway.Message(false, answer));
+                            while (conversation.size() > 12) conversation.remove(0);
+                        } else {
+                            conversation.remove(conversation.size() - 1);
+                            input.setText(prompt);
+                        }
+                        addAssistantMessage(messages, answer, false);
+                        input.setEnabled(true);
+                        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                    });
+                }, "Escroll assistant backend").start();
+                return;
+            }
+            WebView web = current().web;
+            if (web == null || !OfflineAssistant.wantsPage(prompt)) {
+                addAssistantMessage(messages, OfflineAssistant.reply(prompt, ""), false);
+                scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                return;
+            }
+            input.setEnabled(false);
+            web.evaluateJavascript(OfflineAssistant.PAGE_TEXT, value -> {
+                if (assistantSheet != sheet || isFinishing() || isDestroyed()) return;
+                String page = "";
+                try {
+                    Object decoded = new org.json.JSONTokener(value == null ? "null" : value).nextValue();
+                    if (decoded instanceof String text) page = text;
+                } catch (JSONException ignored) {
+                    // The page can become unavailable between reading it and receiving the callback.
+                }
+                addAssistantMessage(messages, OfflineAssistant.reply(prompt, page), false);
+                input.setEnabled(true);
+                scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+            });
+        };
+        Button sendButton = button("↑", "Отправить сообщение", send);
+        sendButton.setTextColor(accent());
+        addToolbarButton(composer, sendButton);
+        input.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEND) return false;
+            send.run();
+            return true;
+        });
+        panel.addView(composer);
+        sheet.setContentView(panel);
+        Window window = sheet.getWindow();
+        window.setBackgroundDrawableResource(android.R.color.transparent);
+        window.setGravity(Gravity.BOTTOM);
+        window.setDimAmount(0.38f);
+        window.setWindowAnimations(R.style.ArticleSheetAnimation);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        sheet.show();
+        int screenHeight = getResources().getConfiguration().screenHeightDp;
+        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, dp(Math.round(screenHeight * 0.78f)));
+        panel.requestFocus();
+    }
+
+    private void addAssistantMessage(LinearLayout messages, String text, boolean outgoing) {
+        TextView message = new TextView(this);
+        message.setText(text);
+        message.setTextColor(TEXT);
+        message.setTextSize(15);
+        message.setPadding(dp(14), dp(10), dp(14), dp(10));
+        message.setBackground(surface(16, outgoing));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+        params.gravity = outgoing ? Gravity.END : Gravity.START;
+        params.bottomMargin = dp(8);
+        if (outgoing) params.setMarginStart(dp(32));
+        else params.setMarginEnd(dp(32));
+        messages.addView(message, params);
+    }
+
     private void showAccentPalette() {
         LinearLayout palette = column();
         palette.setPadding(dp(16), 0, dp(16), dp(8));
@@ -1920,6 +2230,8 @@ public final class BrowserActivity extends Activity {
         if (signInRequest != null) signInRequest.cancel();
         if (profileDrawer != null) profileDrawer.dismiss();
         if (articleSheet != null) articleSheet.dismiss();
+        if (assistantSheet != null) assistantSheet.dismiss();
+        if (assistantPopup != null) assistantPopup.dismiss();
         closeFindBar();
         for (Tab tab : tabs) {
             destroyWebView(tab);
