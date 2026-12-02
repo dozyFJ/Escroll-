@@ -12,6 +12,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.text.InputType;
@@ -56,6 +58,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -109,8 +112,9 @@ public final class BrowserActivity extends Activity {
     private String profileName;
     private String avatarUrl;
     private Bitmap avatar;
-    private CancellationSignal signInRequest;
-    private int avatarGeneration;
+    private GoogleSignIn googleSignIn = new GoogleSignIn();
+
+   private int avatarGeneration;
     private int selected;
     private int accentIndex;
     private int searchEngineIndex;
@@ -145,8 +149,64 @@ public final class BrowserActivity extends Activity {
         int progress = 100;
     }
 
+    // The account picker can outlive the Activity that launched it.
+    private static final class GoogleSignIn
+            implements CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
+        private CancellationSignal request;
+        private BrowserActivity activity;
+        private Consumer<BrowserActivity> result;
+
+        void start(BrowserActivity activity, GetCredentialRequest options) {
+            request = new CancellationSignal();
+            Handler mainThread = new Handler(Looper.getMainLooper());
+            CredentialManager.create(activity).getCredentialAsync(
+                    activity, options, request, mainThread::post, this);
+        }
+
+        void attach(BrowserActivity activity) {
+            this.activity = activity;
+            deliverResult();
+        }
+
+        void detach() {
+            activity = null;
+        }
+
+        void cancel() {
+            CancellationSignal activeRequest = request;
+            request = null;
+            result = null;
+            if (activeRequest != null) activeRequest.cancel();
+        }
+
+        @Override public void onResult(GetCredentialResponse response) {
+            complete(activity -> activity.handleGoogleSignInResult(response));
+        }
+
+        @Override public void onError(GetCredentialException error) {
+            complete(activity -> activity.showGoogleCredentialError(error));
+        }
+
+        private void complete(Consumer<BrowserActivity> result) {
+            if (request == null) return;
+            request = null;
+            this.result = result;
+            deliverResult();
+        }
+
+        private void deliverResult() {
+            if (activity == null || activity.isFinishing() || result == null) return;
+            Consumer<BrowserActivity> pending = result;
+            result = null;
+            pending.accept(activity);
+        }
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (getLastNonConfigurationInstance() instanceof GoogleSignIn retainedSignIn) {
+            googleSignIn = retainedSignIn;
+        }
         storage = getSharedPreferences("browser", MODE_PRIVATE);
         accentIndex = Math.max(0, Math.min(storage.getInt("accent", 0), ACCENTS.length - 1));
         dailyLoads = getSharedPreferences("daily_page_loads", MODE_PRIVATE);
@@ -162,6 +222,20 @@ public final class BrowserActivity extends Activity {
         restoreTabs();
         showTab();
         if (state == null) openIntent(getIntent());
+    }
+
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        googleSignIn.attach(this);
+    }
+
+    @Override protected void onPause() {
+        googleSignIn.detach();
+        super.onPause();
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        return googleSignIn;
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -1065,7 +1139,7 @@ public final class BrowserActivity extends Activity {
     }
 
     private void signInWithGoogle() {
-        if (signInRequest != null) return;
+        if (googleSignIn.request != null) return;
         String clientId = getString(R.string.google_web_client_id).trim();
         if (clientId.isEmpty()) {
             new AlertDialog.Builder(this).setTitle("Вход в Google")
@@ -1075,31 +1149,22 @@ public final class BrowserActivity extends Activity {
         }
         GetSignInWithGoogleOption option = new GetSignInWithGoogleOption.Builder(clientId).build();
         GetCredentialRequest request = new GetCredentialRequest.Builder().addCredentialOption(option).build();
-        signInRequest = new CancellationSignal();
-        CredentialManager.create(this).getCredentialAsync(this, request, signInRequest, this::runOnUiThread,
-                new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
-                    @Override public void onResult(GetCredentialResponse response) {
-                        signInRequest = null;
-                        if (isFinishing() || isDestroyed()) return;
-                        if (response.getCredential() instanceof CustomCredential credential
-                                && GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(credential.getType())) {
-                            try {
-                                setProfile(GoogleIdTokenCredential.createFrom(credential.getData()));
-                                Toast.makeText(BrowserActivity.this, "Вход выполнен", Toast.LENGTH_SHORT).show();
-                                return;
-                            } catch (Exception error) {
-                                if (!(error instanceof GoogleIdTokenParsingException)) throw error;
-                            }
-                        }
-                        showGoogleSignInError("Google вернул ответ, из которого Escroll не смог получить профиль.",
-                                "PROFILE_RESPONSE");
-                    }
+        googleSignIn.start(this, request);
+    }
 
-                    @Override public void onError(GetCredentialException error) {
-                        signInRequest = null;
-                        if (!isFinishing() && !isDestroyed()) showGoogleCredentialError(error);
-                    }
-                });
+    private void handleGoogleSignInResult(GetCredentialResponse response) {
+        if (response.getCredential() instanceof CustomCredential credential
+                && GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(credential.getType())) {
+            try {
+                setProfile(GoogleIdTokenCredential.createFrom(credential.getData()));
+                Toast.makeText(this, "Вход выполнен", Toast.LENGTH_SHORT).show();
+                return;
+            } catch (Exception error) {
+                if (!(error instanceof GoogleIdTokenParsingException)) throw error;
+            }
+        }
+        showGoogleSignInError("Google вернул ответ, из которого Escroll не смог получить профиль.",
+                "PROFILE_RESPONSE");
     }
 
     private void showGoogleCredentialError(GetCredentialException error) {
@@ -1309,7 +1374,7 @@ public final class BrowserActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        if (signInRequest != null) signInRequest.cancel();
+        if (!isChangingConfigurations()) googleSignIn.cancel();
         closeFindBar();
         for (Tab tab : tabs) destroyWebView(tab);
         super.onDestroy();
