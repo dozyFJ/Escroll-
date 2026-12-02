@@ -15,6 +15,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.text.InputType;
@@ -100,6 +103,7 @@ public final class BrowserActivity extends Activity {
     private LinearLayout root;
     private LinearLayout toolbar;
     private Dialog profileDrawer;
+    private Dialog articleSheet;
     private final int[] toolbarLocation = new int[2];
     private float drawerDownX;
     private float drawerDownY;
@@ -151,6 +155,15 @@ public final class BrowserActivity extends Activity {
     private static final String LAST_AUTO_UPDATE_CHECK = "last_auto_update_check";
     private boolean checkingUpdate;
     private boolean manualUpdateRequested;
+    private static final int OTA_INSTALL_PERMISSION_REQUEST = 24;
+    private final Handler otaHandler = new Handler(Looper.getMainLooper());
+    private final Runnable otaPoll = this::refreshUpdateDownload;
+    private LinearLayout otaPanel;
+    private TextView otaStatus;
+    private ProgressBar otaProgress;
+    private Button otaInstall;
+    private boolean foreground;
+    private String installedVersion = "";
 
     private static final String[] SEARCH_NAMES = {"Google", "Яндекс", "DuckDuckGo", "Bing"};
     private static final String[] SEARCH_PREFIXES = {
@@ -168,6 +181,11 @@ public final class BrowserActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         storage = getSharedPreferences("browser", MODE_PRIVATE);
+        try {
+            installedVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+            // The updater can still report a manual check failure.
+        }
         accentIndex = Math.max(0, Math.min(storage.getInt("accent", 0), ACCENTS.length - 1));
         dailyLoads = getSharedPreferences("daily_page_loads", MODE_PRIVATE);
         globalRecommendations = storage.getBoolean("global_recommendations", false);
@@ -186,12 +204,21 @@ public final class BrowserActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        foreground = true;
+        refreshUpdateDownload();
         checkForAutomaticUpdate();
+    }
+
+    @Override protected void onStop() {
+        foreground = false;
+        otaHandler.removeCallbacks(otaPoll);
+        super.onStop();
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (articleSheet != null) articleSheet.dismiss();
         openIntent(intent);
     }
 
@@ -264,6 +291,7 @@ public final class BrowserActivity extends Activity {
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setProgressTintList(ColorStateList.valueOf(accent()));
         root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
+        buildUpdatePanel();
 
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -302,6 +330,8 @@ public final class BrowserActivity extends Activity {
         root.addView(navigation, new LinearLayout.LayoutParams(-1, dp(52)));
         setContentView(root);
         root.requestFocus();
+        if (checkingUpdate) showUpdateProgress("Проверяем обновления…", -1, false);
+        else if (foreground) refreshUpdateDownload();
     }
 
     private void addToolbarButton(LinearLayout toolbar, Button button) {
@@ -379,7 +409,7 @@ public final class BrowserActivity extends Activity {
             content.addView(home());
         } else {
             if (tab.web == null) {
-                tab.web = createWebView(tab);
+                tab.web = createWebView(tab, null);
                 content.addView(tab.web, new FrameLayout.LayoutParams(-1, -1));
                 tab.web.loadUrl(tab.url);
             } else {
@@ -666,7 +696,7 @@ public final class BrowserActivity extends Activity {
                 article.published.toEpochMilli(), System.currentTimeMillis(),
                 android.text.format.DateUtils.MINUTE_IN_MILLIS).toString();
         String source = article.source + " · " + published;
-        Button card = button("", article.title + ", " + source, () -> navigate(article.url));
+        Button card = button("", article.title + ", " + source, () -> showArticleSheet(article));
         android.text.SpannableString label = new android.text.SpannableString(article.title + "\n" + source);
         int start = article.title.length() + 1;
         label.setSpan(new android.text.style.ForegroundColorSpan(MUTED), start, label.length(), 0);
@@ -680,6 +710,82 @@ public final class BrowserActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(8);
         list.addView(card, params);
+    }
+
+    private void showArticleSheet(NewsFeed.Article article) {
+        if (articleSheet != null || isFinishing() || isDestroyed()) return;
+        Dialog sheet = new Dialog(this);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        sheet.setCanceledOnTouchOutside(true);
+        articleSheet = sheet;
+
+        LinearLayout panel = column();
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(BACKGROUND);
+        int corner = dp(24);
+        background.setCornerRadii(new float[]{corner, corner, corner, corner, 0, 0, 0, 0});
+        panel.setBackground(background);
+        panel.setPadding(0, dp(8), 0, 0);
+
+        View grip = new View(this);
+        GradientDrawable gripBackground = new GradientDrawable();
+        gripBackground.setColor(MUTED);
+        gripBackground.setCornerRadius(dp(2));
+        grip.setBackground(gripBackground);
+        FrameLayout gripArea = new FrameLayout(this);
+        gripArea.addView(grip, new FrameLayout.LayoutParams(dp(32), dp(4), Gravity.CENTER));
+        panel.addView(gripArea, new LinearLayout.LayoutParams(-1, dp(24)));
+        gripArea.setOnTouchListener(new View.OnTouchListener() {
+            private float downY;
+            @Override public boolean onTouch(View view, MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) downY = event.getRawY();
+                if (event.getActionMasked() == MotionEvent.ACTION_UP && event.getRawY() - downY > dp(44)) {
+                    sheet.dismiss();
+                }
+                return true;
+            }
+        });
+
+        Tab preview = new Tab();
+        preview.url = article.url;
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setPadding(dp(14), 0, dp(8), 0);
+        TextView title = new TextView(this);
+        title.setText(article.title);
+        title.setTextColor(TEXT);
+        title.setTextSize(15);
+        title.setMaxLines(2);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        addToolbarButton(heading, button("↗", "Открыть статью во вкладке", () -> {
+            String url = preview.url;
+            sheet.dismiss();
+            navigate(url);
+        }));
+        addToolbarButton(heading, button("×", "Закрыть статью", sheet::dismiss));
+        panel.addView(heading);
+
+        ProgressBar loading = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        loading.setProgressTintList(ColorStateList.valueOf(accent()));
+        panel.addView(loading, new LinearLayout.LayoutParams(-1, dp(3)));
+
+        preview.web = createWebView(preview, loading);
+        panel.addView(preview.web, new LinearLayout.LayoutParams(-1, 0, 1));
+        sheet.setOnDismissListener(dialog -> {
+            if (articleSheet == sheet) articleSheet = null;
+            destroyWebView(preview);
+        });
+        sheet.setContentView(panel);
+        Window window = sheet.getWindow();
+        window.setBackgroundDrawableResource(android.R.color.transparent);
+        window.setGravity(Gravity.BOTTOM);
+        window.setDimAmount(0.38f);
+        window.setWindowAnimations(R.style.ArticleSheetAnimation);
+        sheet.show();
+        int screenHeight = getResources().getConfiguration().screenHeightDp;
+        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, dp(Math.round(screenHeight * 0.86f)));
+        preview.web.loadUrl(article.url);
     }
 
     private void dismissKeyboard() {
@@ -702,7 +808,7 @@ public final class BrowserActivity extends Activity {
     }
 
     @SuppressWarnings("SetJavaScriptEnabled")
-    private WebView createWebView(Tab tab) {
+    private WebView createWebView(Tab tab, ProgressBar sheetProgress) {
         WebView web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
@@ -735,7 +841,7 @@ public final class BrowserActivity extends Activity {
                 if (!url.equals(tab.url)) tab.title = "";
                 tab.url = url;
                 if (tab == current()) updateControls();
-                saveTabs();
+                if (sheetProgress == null) saveTabs();
             }
 
             @Override public void onPageFinished(WebView view, String url) {
@@ -754,6 +860,10 @@ public final class BrowserActivity extends Activity {
             @Override public void onProgressChanged(WebView view, int value) {
                 if (view != tab.web) return;
                 tab.progress = value;
+                if (sheetProgress != null) {
+                    sheetProgress.setProgress(value);
+                    sheetProgress.setVisibility(value < 100 ? View.VISIBLE : View.INVISIBLE);
+                }
                 if (tab == current()) updateControls();
             }
 
@@ -1318,19 +1428,56 @@ public final class BrowserActivity extends Activity {
         checkForUpdate(false);
     }
 
-    private void checkForUpdate(boolean manual) {
-        if (manual) {
-            manualUpdateRequested = true;
-            Toast.makeText(this, "Проверяю обновления…", Toast.LENGTH_SHORT).show();
+    private void buildUpdatePanel() {
+        otaPanel = column();
+        otaPanel.setPadding(dp(12), dp(6), dp(12), dp(8));
+        otaPanel.setBackgroundColor(SURFACE);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        otaStatus = new TextView(this);
+        otaStatus.setTextColor(TEXT);
+        otaStatus.setTextSize(13);
+        otaStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        row.addView(otaStatus, new LinearLayout.LayoutParams(0, -2, 1));
+        otaInstall = button("Установить", "Установить обновление", this::openUpdateInstaller);
+        otaInstall.setTextColor(accent());
+        otaInstall.setTextSize(14);
+        otaInstall.setPadding(dp(8), 0, dp(8), 0);
+        row.addView(otaInstall, new LinearLayout.LayoutParams(-2, dp(48)));
+        otaPanel.addView(row);
+        otaProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        otaProgress.setProgressTintList(ColorStateList.valueOf(accent()));
+        otaProgress.setIndeterminateTintList(ColorStateList.valueOf(accent()));
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-1, dp(4));
+        progressParams.topMargin = dp(6);
+        otaPanel.addView(otaProgress, progressParams);
+        otaPanel.setVisibility(View.GONE);
+        root.addView(otaPanel);
+    }
+
+    private void showUpdateProgress(String text, int percent, boolean ready) {
+        otaPanel.setVisibility(View.VISIBLE);
+        if (!text.contentEquals(otaStatus.getText())) otaStatus.setText(text);
+        otaInstall.setVisibility(ready ? View.VISIBLE : View.GONE);
+        otaProgress.setVisibility(ready ? View.GONE : View.VISIBLE);
+        if (!ready) {
+            otaProgress.setIndeterminate(percent < 0);
+            if (percent >= 0) otaProgress.setProgress(percent, true);
         }
+    }
+
+    private void checkForUpdate(boolean manual) {
+        if (manual) manualUpdateRequested = true;
         if (checkingUpdate) return;
         checkingUpdate = true;
+        if (manual || otaPanel.getVisibility() != View.VISIBLE) {
+            showUpdateProgress("Проверяем обновления…", -1, false);
+        }
         new Thread(() -> {
             try {
-                String installed = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-                ReleaseUpdate update = ReleaseUpdate.check(installed);
+                ReleaseUpdate update = installedVersion.isEmpty() ? null : ReleaseUpdate.check(installedVersion);
                 runOnUiThread(() -> showUpdate(update));
-            } catch (java.io.IOException | JSONException | android.content.pm.PackageManager.NameNotFoundException error) {
+            } catch (java.io.IOException | JSONException error) {
                 runOnUiThread(() -> showUpdate(null));
             }
         }, "Escroll update check").start();
@@ -1346,69 +1493,128 @@ public final class BrowserActivity extends Activity {
                 String message = update == null ? "Не удалось проверить обновления" : update.message;
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show();
             }
-            return;
+        } else if (manual || storage.getBoolean(AUTO_UPDATE_ENABLED, true)) {
+            downloadUpdate(update, manual);
         }
-
-        if (!manual) {
-            if (storage.getBoolean(AUTO_UPDATE_ENABLED, true)) downloadUpdate(update, false);
-            return;
-        }
-        new AlertDialog.Builder(this).setTitle("Escroll " + update.version)
-                .setMessage("Доступна новая версия. Скачать APK через Android?")
-                .setNegativeButton("Отмена", null)
-                .setPositiveButton("Скачать", (dialog, which) -> downloadUpdate(update, true))
-                .show();
+        refreshUpdateDownload();
     }
 
     private void downloadUpdate(ReleaseUpdate update, boolean manual) {
         DownloadManager manager = getSystemService(DownloadManager.class);
         if (manager == null) {
-            showUpdateDownloadMessage("Системные загрузки недоступны", manual);
+            if (manual) Toast.makeText(this, "Системные загрузки недоступны", Toast.LENGTH_LONG).show();
             return;
         }
         String idKey = "ota_download_" + update.version;
         try {
-            long previousId = storage.getLong(idKey, -1);
-            if (previousId != -1) {
-                int status = getUpdateDownloadStatus(manager, previousId);
-                if (status == DownloadManager.STATUS_SUCCESSFUL && manager.getUriForDownloadedFile(previousId) != null) {
-                    showUpdateDownloadMessage("APK уже скачан. Открой его в разделе «Загрузки».", manual);
-                    return;
-                }
-                if (status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_RUNNING
-                        || status == DownloadManager.STATUS_PAUSED) {
-                    showUpdateDownloadMessage("APK уже в очереди загрузок", manual);
-                    return;
-                }
-            }
-
-            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(update.apkUrl))
-                    .setTitle("Escroll " + update.version)
-                    .setMimeType("application/vnd.android.package-archive")
-                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            if (Build.VERSION.SDK_INT >= 29) {
-                request.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS,
+            long id = storage.getLong(idKey, -1);
+            DownloadState previous = findDownload(manager, id);
+            if (previous == null || previous.status == DownloadManager.STATUS_FAILED) {
+                if (previous != null) manager.remove(id);
+                DownloadManager.Request request = new DownloadManager.Request(Uri.parse(update.apkUrl))
+                        .setTitle("Escroll " + update.version)
+                        .setMimeType("application/vnd.android.package-archive")
+                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                request.setDestinationInExternalFilesDir(this, android.os.Environment.DIRECTORY_DOWNLOADS,
                         "Escroll-" + update.version + ".apk");
+                id = manager.enqueue(request);
             }
-            long id = manager.enqueue(request);
-            storage.edit().putLong(idKey, id).apply();
-            Toast.makeText(this, "Скачивается Escroll " + update.version, Toast.LENGTH_SHORT).show();
+            storage.edit().putLong(idKey, id).putString("ota_active_version", update.version)
+                    .putString("ota_from_version", installedVersion).apply();
         } catch (IllegalArgumentException | IllegalStateException | SecurityException error) {
-            showUpdateDownloadMessage("Не удалось начать загрузку APK", manual);
+            if (manual) Toast.makeText(this, "Не удалось начать загрузку APK", Toast.LENGTH_LONG).show();
         }
     }
 
-    private int getUpdateDownloadStatus(DownloadManager manager, long id) {
-        try (Cursor cursor = manager.query(new DownloadManager.Query().setFilterById(id))) {
-            if (cursor != null && cursor.moveToFirst()) {
-                return cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+    private void refreshUpdateDownload() {
+        otaHandler.removeCallbacks(otaPoll);
+        if (!foreground || checkingUpdate || isFinishing() || isDestroyed()) return;
+        String version = activeUpdateVersion();
+        if (version.isEmpty()) {
+            otaPanel.setVisibility(View.GONE);
+            return;
+        }
+        DownloadManager manager = getSystemService(DownloadManager.class);
+        DownloadState download = findDownload(manager, storage.getLong("ota_download_" + version, -1));
+        if (download == null || download.status == DownloadManager.STATUS_FAILED) {
+            otaPanel.setVisibility(View.GONE);
+            if (download != null) {
+                storage.edit().remove("ota_active_version").apply();
+                Toast.makeText(this, "Загрузка обновления не удалась. Проверь обновления ещё раз.",
+                        Toast.LENGTH_LONG).show();
             }
-            return -1;
+        } else if (download.status == DownloadManager.STATUS_SUCCESSFUL) {
+            showUpdateProgress("Escroll " + version + " скачан", 100, true);
+        } else {
+            int percent = download.total > 0
+                    ? Math.max(0, Math.min(100, (int) (download.bytes * 100.0 / download.total))) : -1;
+            String detail = percent >= 0 ? " · " + percent + "%" : "";
+            String status = download.status == DownloadManager.STATUS_PAUSED
+                    ? "Ожидает загрузки" : "Скачиваем Escroll " + version;
+            showUpdateProgress(status + detail, percent, false);
+            otaHandler.postDelayed(otaPoll, 750);
         }
     }
 
-    private void showUpdateDownloadMessage(String message, boolean manual) {
-        if (manual) Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    private String activeUpdateVersion() {
+        if (!installedVersion.equals(storage.getString("ota_from_version", ""))) return "";
+        return storage.getString("ota_active_version", "");
+    }
+
+    private DownloadState findDownload(DownloadManager manager, long id) {
+        if (manager == null || id < 0) return null;
+        try (Cursor cursor = manager.query(new DownloadManager.Query().setFilterById(id))) {
+            if (cursor == null || !cursor.moveToFirst()) return null;
+            return new DownloadState(
+                    cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
+                    cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
+                    cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)));
+        } catch (IllegalArgumentException | IllegalStateException | SecurityException error) {
+            return null;
+        }
+    }
+
+    private static final class DownloadState {
+        final int status;
+        final long bytes;
+        final long total;
+
+        DownloadState(int status, long bytes, long total) {
+            this.status = status;
+            this.bytes = bytes;
+            this.total = total;
+        }
+    }
+
+    private void openUpdateInstaller() {
+        String version = activeUpdateVersion();
+        DownloadManager manager = getSystemService(DownloadManager.class);
+        if (version.isEmpty() || manager == null) return;
+        Uri apk = manager.getUriForDownloadedFile(storage.getLong("ota_download_" + version, -1));
+        if (apk == null) {
+            Toast.makeText(this, "APK недоступен. Проверь обновления ещё раз.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                startActivityForResult(settings, OTA_INSTALL_PERMISSION_REQUEST);
+                return;
+            }
+            Intent install = new Intent(Intent.ACTION_VIEW).setDataAndType(apk, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(install);
+        } catch (android.content.ActivityNotFoundException | SecurityException error) {
+            Toast.makeText(this, "Android не смог открыть установщик", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == OTA_INSTALL_PERMISSION_REQUEST && getPackageManager().canRequestPackageInstalls()) {
+            openUpdateInstaller();
+        }
     }
 
     private void showAccentPalette() {
@@ -1518,6 +1724,7 @@ public final class BrowserActivity extends Activity {
     @Override protected void onDestroy() {
         if (signInRequest != null) signInRequest.cancel();
         if (profileDrawer != null) profileDrawer.dismiss();
+        if (articleSheet != null) articleSheet.dismiss();
         closeFindBar();
         for (Tab tab : tabs) destroyWebView(tab);
         super.onDestroy();

@@ -11,4 +11,8 @@
         <item name="android:windowEnterAnimation">@anim/profile_drawer_enter</item>
         <item name="android:windowExitAnimation">@anim/profile_drawer_exit</item>
     </style>
+    <style name="ArticleSheetAnimation">
+        <item name="android:windowEnterAnimation">@anim/article_sheet_enter</item>
+        <item name="android:windowExitAnimation">@anim/article_sheet_exit</item>
+    </style>
 </resources>
