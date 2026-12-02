@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.app.Dialog;
+import android.app.role.RoleManager;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
@@ -163,6 +164,7 @@ public final class BrowserActivity extends Activity {
     private boolean checkingUpdate;
     private boolean manualUpdateRequested;
     private static final int OTA_INSTALL_PERMISSION_REQUEST = 24;
+    private static final int DEFAULT_BROWSER_ROLE_REQUEST = 25;
     private final Handler otaHandler = new Handler(Looper.getMainLooper());
     private final Runnable otaPoll = this::refreshUpdateDownload;
     private LinearLayout otaPanel;
@@ -215,6 +217,52 @@ public final class BrowserActivity extends Activity {
         foreground = true;
         refreshUpdateDownload();
         checkForAutomaticUpdate();
+    }
+
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        if (Intent.ACTION_VIEW.equals(getIntent().getAction())
+                || storage.getBoolean("default_browser_prompt_seen", false)) return;
+        storage.edit().putBoolean("default_browser_prompt_seen", true).apply();
+        if (isDefaultBrowser()) return;
+        new AlertDialog.Builder(this).setTitle("Сделать Escroll основным браузером?")
+                .setMessage("Тогда ссылки из других приложений будут открываться в Escroll.")
+                .setNegativeButton("Не сейчас", null)
+                .setPositiveButton("Выбрать Escroll", (dialog, which) -> requestDefaultBrowser())
+                .show();
+    }
+
+    private boolean isDefaultBrowser() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            RoleManager roles = getSystemService(RoleManager.class);
+            if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_BROWSER)) {
+                return roles.isRoleHeld(RoleManager.ROLE_BROWSER);
+            }
+        }
+        Intent webLink = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"))
+                .addCategory(Intent.CATEGORY_BROWSABLE);
+        android.content.pm.ResolveInfo resolved = getPackageManager().resolveActivity(
+                webLink, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        return resolved != null && resolved.activityInfo != null
+                && getPackageName().equals(resolved.activityInfo.packageName);
+    }
+
+    private void requestDefaultBrowser() {
+        if (isDefaultBrowser()) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                RoleManager roles = getSystemService(RoleManager.class);
+                if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_BROWSER)) {
+                    startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_BROWSER),
+                            DEFAULT_BROWSER_ROLE_REQUEST);
+                    return;
+                }
+            }
+            startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+        } catch (android.content.ActivityNotFoundException | SecurityException error) {
+            Toast.makeText(this, "Выбери Escroll в настройках приложений по умолчанию.",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override protected void onStop() {
@@ -1253,6 +1301,10 @@ public final class BrowserActivity extends Activity {
         actions.add(() -> showEntries("Закладки", bookmarks, true));
         labels.add("История");
         actions.add(() -> showEntries("История", history, false));
+        if (!isDefaultBrowser()) {
+            labels.add("Сделать основным браузером");
+            actions.add(this::requestDefaultBrowser);
+        }
         labels.add("Проверить обновления");
         actions.add(() -> checkForUpdate(true));
         boolean automatic = storage.getBoolean(AUTO_UPDATE_ENABLED, true);
