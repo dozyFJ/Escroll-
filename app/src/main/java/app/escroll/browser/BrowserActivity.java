@@ -225,6 +225,15 @@ public final class BrowserActivity extends Activity {
             return false;
         });
         toolbar.addView(address, new LinearLayout.LayoutParams(0, dp(46), 1));
+        tabButton = button("", "Вкладки", this::showTabs);
+        tabButton.setTextSize(15);
+        tabButton.setTextColor(accent());
+        tabButton.setBackground(surface(24, true));
+        addToolbarButton(toolbar, tabButton);
+        profileButton = button("", "Аккаунт Google", this::showProfile);
+        profileButton.setTextSize(17);
+        updateProfileButton();
+        addToolbarButton(toolbar, profileButton);
         root.addView(toolbar);
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -247,16 +256,6 @@ public final class BrowserActivity extends Activity {
             }
         });
         addNav(navigation, forward);
-
-        tabButton = button("", "Вкладки", this::showTabs);
-        tabButton.setTextSize(15);
-        tabButton.setTextColor(accent());
-        tabButton.setBackground(surface(24, true));
-        addNav(navigation, tabButton);
-        profileButton = button("", "Аккаунт Google", this::showProfile);
-        profileButton.setTextSize(17);
-        updateProfileButton();
-        addNav(navigation, profileButton);
 
         Button menu = button("", "Меню", this::showMenu);
         menu.setForegroundGravity(Gravity.CENTER);
