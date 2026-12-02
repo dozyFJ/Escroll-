@@ -1,0 +1,23 @@
+name: Publish Escroll 0.1.18
+on:
+  push:
+    branches: [apk/v0.1.18]
+    paths: [.github/workflows/publish-escroll-0118.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish the Android APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk=Escroll-0.1.18-debug.apk
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/downloads/$apk" -o "$apk"
+          printf '%s  %s\n' 78cc53597ef474db2a00eb9c8b770d451684aeba85fef414590936eea0f4578f "$apk" | sha256sum --check
+          gh release create v0.1.18 "$apk" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Escroll 0.1.18" \
+            --notes "Тестовая сборка для Android 8+. Новый док, инкогнито, синий акцент, временное скрытие элементов и альтернативный вход Google."
