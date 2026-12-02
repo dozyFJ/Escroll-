@@ -13,7 +13,7 @@ https://github.com/AdguardTeam/AdguardFilters
 https://filters.adtidy.org/extension/chromium/filters/2_optimized.txt
 https://filters.adtidy.org/extension/chromium/filters/19_optimized.txt
 
-The bundled adblock-filters.txt.gz contains the corresponding list text,
+The bundled adblock-filters.gzip contains the corresponding list text,
 concatenated with newline separators. The source of Escroll's native
 integration and scriptlet is in native/adblock in the Escroll repository.
 https://github.com/dozyFJ/Escroll-

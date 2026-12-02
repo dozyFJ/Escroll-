@@ -31,7 +31,7 @@ import java.util.zip.GZIPOutputStream;
 final class AdFilter {
     private static final String TAG = "EscrollAdFilter";
     static final int UPDATE_JOB = 0x455343;
-    private static final String SNAPSHOT = "adblock-filters.txt.gz";
+    private static final String SNAPSHOT = "adblock-filters.gzip";
     private static final int MAX_LIST_BYTES = 5 * 1024 * 1024;
     private static final String[] LIST_URLS = {
             "https://easylist.to/easylist/easylist.txt",
