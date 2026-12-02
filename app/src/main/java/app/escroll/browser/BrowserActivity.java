@@ -27,6 +27,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -53,6 +54,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException;
 
+import java.io.ByteArrayInputStream;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -145,6 +147,7 @@ public final class BrowserActivity extends Activity {
     private static final class Tab {
         WebView web;
         String url = "";
+        volatile String pageHost = "";
         String title = "";
         int progress = 100;
     }
@@ -433,6 +436,7 @@ public final class BrowserActivity extends Activity {
             if (tab.web == null) {
                 tab.web = createWebView(tab);
                 content.addView(tab.web, new FrameLayout.LayoutParams(-1, -1));
+                tab.pageHost = AdFilter.webHost(Uri.parse(tab.url));
                 tab.web.loadUrl(tab.url);
             } else {
                 content.addView(tab.web, new FrameLayout.LayoutParams(-1, -1));
@@ -745,6 +749,7 @@ public final class BrowserActivity extends Activity {
         dismissKeyboard();
         Tab tab = current();
         tab.url = url;
+        tab.pageHost = AdFilter.webHost(Uri.parse(url));
         tab.title = "";
         tab.progress = 0;
         if (tab.web == null) showTab();
@@ -765,10 +770,29 @@ public final class BrowserActivity extends Activity {
         web.getSettings().setDisplayZoomControls(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request.isForMainFrame() || !adFilterEnabled(tab.pageHost) || !AdFilter.blocks(request.getUrl())) {
+                    return null;
+                }
+                return new WebResourceResponse("text/plain", "UTF-8", 204, "No Content",
+                        java.util.Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+            }
+
+            @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                tab.pageHost = AdFilter.webHost(Uri.parse(url));
+            }
+
+            @Override public void onPageCommitVisible(WebView view, String url) {
+                if (view == tab.web && url.equals(view.getUrl())) hidePageAds(view, url);
+            }
+
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme();
-                if ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) return false;
+                if ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) {
+                    if (request.isForMainFrame()) tab.pageHost = AdFilter.webHost(uri);
+                    return false;
+                }
                 if (!request.isForMainFrame()) {
                     return !"about".equals(scheme) && !"blob".equals(scheme) && !"data".equals(scheme);
                 }
@@ -792,6 +816,7 @@ public final class BrowserActivity extends Activity {
 
             @Override public void onPageFinished(WebView view, String url) {
                 if (view != tab.web || !url.equals(tab.url)) return;
+                if (url.equals(view.getUrl())) hidePageAds(view, url);
                 String title = view.getTitle();
                 tab.title = title == null ? "" : title;
                 history.remove(url);
@@ -817,6 +842,15 @@ public final class BrowserActivity extends Activity {
             }
         });
         return web;
+    }
+
+    private boolean adFilterEnabled(String host) {
+        return !host.isEmpty() && !storage.getBoolean("ad_filter_disabled:" + host, false);
+    }
+
+    private void hidePageAds(WebView web, String url) {
+        String host = AdFilter.webHost(Uri.parse(url));
+        if (adFilterEnabled(host)) web.evaluateJavascript(AdFilter.HIDE_ADS, null);
     }
 
     private void updateTabButton() {
@@ -1057,6 +1091,16 @@ public final class BrowserActivity extends Activity {
         if (!tab.url.isEmpty()) {
             labels.add("Найти на странице");
             actions.add(this::showFindBar);
+            String host = AdFilter.webHost(Uri.parse(tab.url));
+            if (tab.web != null && !host.isEmpty()) {
+                boolean enabled = adFilterEnabled(host);
+                labels.add(enabled ? "Отключить блокировку рекламы для сайта"
+                        : "Включить блокировку рекламы для сайта");
+                actions.add(() -> {
+                    storage.edit().putBoolean("ad_filter_disabled:" + host, enabled).apply();
+                    tab.web.reload();
+                });
+            }
             boolean saved = bookmarks.containsKey(tab.url);
             labels.add(saved ? "Удалить закладку" : "Добавить закладку");
             actions.add(() -> {
