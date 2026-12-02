@@ -733,28 +733,35 @@ public final class BrowserActivity extends Activity {
         LinearLayout list = recommendationList;
         if (list == null) return;
         list.removeAllViews();
-        LinearLayout regions = new LinearLayout(this);
-        addRegionButton(regions, "Украина", false);
-        addRegionButton(regions, "Мир", true);
-        LinearLayout.LayoutParams regionParams = new LinearLayout.LayoutParams(-1, -2);
-        regionParams.bottomMargin = dp(10);
-        list.addView(regions, regionParams);
-
         boolean global = globalRecommendations;
         NewsState news = global ? worldNews : ukraineNews;
         long age = android.os.SystemClock.elapsedRealtime() - news.loadedAt;
         if (refresh && !news.loading && (news.loadedAt == 0 || age > 10 * 60 * 1000L)) {
             loadRecommendations(global, news);
         }
+        LinearLayout regions = new LinearLayout(this);
+        addRegionButton(regions, "Украина", false);
+        addRegionButton(regions, "Мир", true);
+        Button reloadNews = button("↻", "Обновить ленту", () -> {
+            if (news.loading) return;
+            loadRecommendations(global, news);
+            renderRecommendations(false);
+        });
+        reloadNews.setBackground(surface(24, false));
+        reloadNews.setTextColor(accent());
+        reloadNews.setEnabled(!news.loading);
+        LinearLayout.LayoutParams reloadParams = new LinearLayout.LayoutParams(dp(48), dp(48));
+        reloadParams.setMarginStart(dp(8));
+        regions.addView(reloadNews, reloadParams);
+        LinearLayout.LayoutParams regionParams = new LinearLayout.LayoutParams(-1, -2);
+        regionParams.bottomMargin = dp(10);
+        list.addView(regions, regionParams);
+
         for (NewsFeed.Article article : news.articles) addArticle(list, article);
         if (news.articles.isEmpty()) {
             if (news.loading) {
                 addHomeHeading(list, "Загружаем новости…", 0);
             } else {
-                Button retry = button("Обновить ленту", "Обновить ленту", () -> renderRecommendations(true));
-                retry.setBackground(surface(20, false));
-                retry.setTextSize(15);
-                list.addView(retry, new LinearLayout.LayoutParams(-1, dp(48)));
                 addHomeHeading(list, "Свежие новости пока недоступны", 8);
             }
         }

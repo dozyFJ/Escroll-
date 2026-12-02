@@ -24,7 +24,7 @@ import java.util.regex.Pattern;
 
 final class NewsFeed {
     private static final String UKRAINE = "https://news.google.com/rss?hl=uk&gl=UA&ceid=UA:uk";
-    private static final String WORLD = "https://news.google.com/rss/search?q=world%20news%20when%3A1d&hl=en&gl=US&ceid=US:en";
+    private static final String WORLD = "https://news.google.com/rss/search?q=world+news+when:1d&hl=en-US&gl=US&ceid=US:en";
     private static final int MAX_BYTES = 768 * 1024;
     private static final int MAX_ARTICLES = 12;
 
