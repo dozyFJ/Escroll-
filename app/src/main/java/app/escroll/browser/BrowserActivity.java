@@ -57,6 +57,9 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingExcept
 import java.io.ByteArrayInputStream;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -104,6 +107,8 @@ public final class BrowserActivity extends Activity {
     private Button tabButton;
     private Button reload;
     private Button homeButton;
+    private Button shieldButton;
+    private SharedPreferences filterStats;
     private LinearLayout findBar;
     private EditText findQuery;
     private WebView findWeb;
@@ -147,7 +152,14 @@ public final class BrowserActivity extends Activity {
     private static final class Tab {
         WebView web;
         String url = "";
-        volatile String pageHost = "";
+        volatile String pageUrl = "";
+        int pageGeneration;
+        boolean cosmeticInitialized;
+        boolean popup;
+        Tab popupOpener;
+        String popupSource = "";
+        boolean popupBlocked;
+        final Set<String> cosmeticSelectors = new HashSet<>();
         String title = "";
         int progress = 100;
     }
@@ -211,6 +223,8 @@ public final class BrowserActivity extends Activity {
             googleSignIn = retainedSignIn;
         }
         storage = getSharedPreferences("browser", MODE_PRIVATE);
+        filterStats = getSharedPreferences("ad_filter_stats", MODE_PRIVATE);
+        AdFilter.start(this);
         accentIndex = Math.max(0, Math.min(storage.getInt("accent", 0), ACCENTS.length - 1));
         dailyLoads = getSharedPreferences("daily_page_loads", MODE_PRIVATE);
         globalRecommendations = storage.getBoolean("global_recommendations", false);
@@ -302,6 +316,11 @@ public final class BrowserActivity extends Activity {
             return false;
         });
         toolbar.addView(address, new LinearLayout.LayoutParams(0, dp(46), 1));
+        shieldButton = button("", "Защита сайта", this::showAdProtection);
+        shieldButton.setForeground(androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_ad_shield));
+        LinearLayout.LayoutParams shieldParams = new LinearLayout.LayoutParams(dp(44), dp(44));
+        shieldParams.setMarginStart(dp(4));
+        toolbar.addView(shieldButton, shieldParams);
         root.addView(toolbar);
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -430,13 +449,13 @@ public final class BrowserActivity extends Activity {
         tabsProgress = null;
         recommendationList = null;
         Tab tab = current();
-        if (tab.url.isEmpty()) {
+        if (tab.url.isEmpty() && tab.web == null) {
             content.addView(home());
         } else {
             if (tab.web == null) {
                 tab.web = createWebView(tab);
                 content.addView(tab.web, new FrameLayout.LayoutParams(-1, -1));
-                tab.pageHost = AdFilter.webHost(Uri.parse(tab.url));
+                tab.pageUrl = tab.url;
                 tab.web.loadUrl(tab.url);
             } else {
                 content.addView(tab.web, new FrameLayout.LayoutParams(-1, -1));
@@ -749,7 +768,7 @@ public final class BrowserActivity extends Activity {
         dismissKeyboard();
         Tab tab = current();
         tab.url = url;
-        tab.pageHost = AdFilter.webHost(Uri.parse(url));
+        tab.pageUrl = url;
         tab.title = "";
         tab.progress = 0;
         if (tab.web == null) showTab();
@@ -763,6 +782,8 @@ public final class BrowserActivity extends Activity {
         WebView web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setSupportMultipleWindows(true);
+        web.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
         web.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -771,26 +792,45 @@ public final class BrowserActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (request.isForMainFrame() || !adFilterEnabled(tab.pageHost) || !AdFilter.blocks(request.getUrl())) {
-                    return null;
-                }
+                if (request.isForMainFrame()) return null;
+                String source = tab.pageUrl;
+                String host = AdFilter.webHost(Uri.parse(source));
+                if (!adFilterEnabled(host) || !AdFilter.blocks(request, source)) return null;
+                AdFilter.recordBlock(filterStats, host);
                 return new WebResourceResponse("text/plain", "UTF-8", 204, "No Content",
                         java.util.Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
             }
 
             @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                tab.pageHost = AdFilter.webHost(Uri.parse(url));
+                if (blockPopupNavigation(tab, view, url)) {
+                    view.stopLoading();
+                    return;
+                }
+                tab.pageUrl = url;
+                tab.pageGeneration++;
+                tab.cosmeticInitialized = false;
+                tab.cosmeticSelectors.clear();
             }
 
             @Override public void onPageCommitVisible(WebView view, String url) {
-                if (view == tab.web && url.equals(view.getUrl())) hidePageAds(view, url);
+                if (view == tab.web && !tab.popupBlocked && url.equals(view.getUrl())) {
+                    if (Address.isWebUrl(url)) {
+                        tab.popupSource = "";
+                        tab.popupOpener = null;
+                    }
+                    hidePageAds(tab, view, url);
+                }
             }
 
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme();
                 if ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) {
-                    if (request.isForMainFrame()) tab.pageHost = AdFilter.webHost(uri);
+                    if (request.isForMainFrame()) {
+                        String url = uri.toString();
+                        if (blockPopupNavigation(tab, view, url)) return true;
+                        tab.pageUrl = url;
+                    }
                     return false;
                 }
                 if (!request.isForMainFrame()) {
@@ -807,7 +847,7 @@ public final class BrowserActivity extends Activity {
             }
 
             @Override public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
-                if (view != tab.web || !Address.isWebUrl(url)) return;
+                if (view != tab.web || tab.popupBlocked || !Address.isWebUrl(url)) return;
                 if (!url.equals(tab.url)) tab.title = "";
                 tab.url = url;
                 if (tab == current()) updateControls();
@@ -815,8 +855,15 @@ public final class BrowserActivity extends Activity {
             }
 
             @Override public void onPageFinished(WebView view, String url) {
-                if (view != tab.web || !url.equals(tab.url)) return;
-                if (url.equals(view.getUrl())) hidePageAds(view, url);
+                if (view != tab.web || tab.popupBlocked || !url.equals(tab.url)) return;
+                if (url.equals(view.getUrl())) {
+                    hidePageAds(tab, view, url);
+                    int generation = tab.pageGeneration;
+                    view.postDelayed(() -> {
+                        if (tab.web == view && tab.pageGeneration == generation
+                                && url.equals(view.getUrl())) hidePageAds(tab, view, url);
+                    }, 1800);
+                }
                 String title = view.getTitle();
                 tab.title = title == null ? "" : title;
                 history.remove(url);
@@ -828,6 +875,32 @@ public final class BrowserActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onCreateWindow(WebView view, boolean dialog, boolean userGesture,
+                    android.os.Message resultMsg) {
+                if (view != tab.web) return false;
+                String host = AdFilter.webHost(Uri.parse(tab.pageUrl));
+                if (!userGesture && adFilterEnabled(host)) {
+                    AdFilter.recordBlock(filterStats, host);
+                    return false;
+                }
+                if (tabs.size() >= MAX_TABS) return false;
+                Tab popup = new Tab();
+                popup.popup = true;
+                popup.popupOpener = tab;
+                if (adFilterEnabled(host)) popup.popupSource = tab.pageUrl;
+                popup.web = createWebView(popup);
+                tabs.add(popup);
+                selectTab(tabs.size() - 1);
+                ((WebView.WebViewTransport) resultMsg.obj).setWebView(popup.web);
+                resultMsg.sendToTarget();
+                return true;
+            }
+
+            @Override public void onCloseWindow(WebView window) {
+                int index = tabs.indexOf(tab);
+                if (tab.popup && index >= 0 && tab.web == window) closeTab(index);
+            }
+
             @Override public void onProgressChanged(WebView view, int value) {
                 if (view != tab.web) return;
                 tab.progress = value;
@@ -844,13 +917,126 @@ public final class BrowserActivity extends Activity {
         return web;
     }
 
+    private boolean blockPopupNavigation(Tab tab, WebView view, String url) {
+        if (tab.popupBlocked) return true;
+        String host = AdFilter.webHost(Uri.parse(tab.popupSource));
+        if (!Address.isWebUrl(url) || !adFilterEnabled(host) || !AdFilter.blocksPopup(url, tab.popupSource)) {
+            return false;
+        }
+        tab.popupBlocked = true;
+        AdFilter.recordBlock(filterStats, host);
+        view.post(() -> {
+            int index = tabs.indexOf(tab);
+            if (index < 0) return;
+            boolean selectedPopup = tab == current();
+            closeTab(index);
+            int opener = tabs.indexOf(tab.popupOpener);
+            if (selectedPopup && opener >= 0 && selected != opener) selectTab(opener);
+        });
+        return true;
+    }
+
     private boolean adFilterEnabled(String host) {
         return !host.isEmpty() && !storage.getBoolean("ad_filter_disabled:" + host, false);
     }
 
-    private void hidePageAds(WebView web, String url) {
+    private static final String COSMETIC_TOKENS = """
+            (() => {
+                const classes = new Set();
+                const ids = new Set();
+                const elements = document.querySelectorAll('[class], [id]');
+                for (let i = 0; i < Math.min(elements.length, 2000); i++) {
+                    const element = elements[i];
+                    if (element.id && element.id.length <= 120) ids.add(element.id);
+                    for (const name of element.classList) {
+                        if (name.length <= 120 && classes.size < 2000) classes.add(name);
+                    }
+                }
+                return [[...classes], [...ids]];
+            })()
+            """;
+
+    private void hidePageAds(Tab tab, WebView web, String url) {
         String host = AdFilter.webHost(Uri.parse(url));
-        if (adFilterEnabled(host)) web.evaluateJavascript(AdFilter.HIDE_ADS, null);
+        if (!AdFilter.isReady() || !adFilterEnabled(host)) return;
+        int generation = tab.pageGeneration;
+        web.evaluateJavascript(COSMETIC_TOKENS, tokens -> {
+            if (web != tab.web || generation != tab.pageGeneration || !url.equals(web.getUrl())
+                    || !adFilterEnabled(host)) return;
+            String rules = AdFilter.pageRules(url, tokens, !tab.cosmeticInitialized);
+            if (rules == null) return;
+            try {
+                JSONObject result = new JSONObject(rules);
+                JSONArray ruleset = result.getJSONArray("selectors");
+                JSONArray selectors = new JSONArray();
+                for (int i = 0; i < ruleset.length(); i++) {
+                    String selector = ruleset.getString(i);
+                    if (tab.cosmeticSelectors.add(selector)) selectors.put(selector);
+                }
+                String script = result.getString("script");
+                tab.cosmeticInitialized = true;
+                if (selectors.length() == 0 && script.isEmpty()) return;
+                web.evaluateJavascript(String.format(Locale.ROOT, """
+                        ((expectedUrl, selectors) => {
+                            if (location.href !== expectedUrl) return;
+                            if (selectors.length) {
+                                const adopted = typeof CSSStyleSheet !== 'undefined'
+                                    && typeof CSSStyleSheet.prototype.replaceSync === 'function'
+                                    && 'adoptedStyleSheets' in document;
+                                let sheet;
+                                if (adopted) {
+                                    sheet = new CSSStyleSheet();
+                                    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+                                } else {
+                                    const style = document.createElement('style');
+                                    (document.head || document.documentElement).appendChild(style);
+                                    sheet = style.sheet;
+                                }
+                                for (const selector of sheet ? selectors : []) {
+                                    try {
+                                        sheet.insertRule(selector + ' { display: none !important; }', sheet.cssRules.length);
+                                    } catch (error) {
+                                        // Some selectors require a newer WebView.
+                                    }
+                                }
+                            }
+                            %s
+                        })(%s, %s);
+                        """, script, JSONObject.quote(url), selectors), null);
+            } catch (JSONException error) {
+                android.util.Log.w("EscrollAdFilter", "Invalid cosmetic rules", error);
+            }
+        });
+    }
+
+    private void showAdProtection() {
+        Tab tab = current();
+        String host = AdFilter.webHost(Uri.parse(tab.url));
+        long total = filterStats.getLong("total", 0);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Защита от рекламы")
+                .setNegativeButton("Готово", null);
+        if (host.isEmpty()) {
+            dialog.setMessage("Всего заблокировано: " + total).show();
+            return;
+        }
+        boolean enabled = adFilterEnabled(host);
+        String status = enabled ? (AdFilter.isReady() ? "Защита включена" : "Фильтры загружаются")
+                : "Защита отключена";
+        long site = filterStats.getLong("site:" + host, 0);
+        dialog.setMessage(host + "\n" + status + "\n\nНа этом сайте: " + site + "\nВсего заблокировано: " + total)
+                .setPositiveButton(enabled ? "Отключить на сайте" : "Включить на сайте",
+                        (ignored, which) -> setSiteProtection(host, !enabled))
+                .show();
+    }
+
+    private void setSiteProtection(String host, boolean enabled) {
+        storage.edit().putBoolean("ad_filter_disabled:" + host, !enabled).apply();
+        for (Tab openTab : tabs) {
+            if (openTab.web != null && host.equals(AdFilter.webHost(Uri.parse(openTab.url)))) {
+                openTab.web.reload();
+            }
+        }
+        updateControls();
     }
 
     private void updateTabButton() {
@@ -862,7 +1048,11 @@ public final class BrowserActivity extends Activity {
 
     private void updateControls() {
         Tab tab = current();
-        boolean atHome = tab.url.isEmpty();
+        boolean atHome = tab.url.isEmpty() && tab.web == null;
+        String host = AdFilter.webHost(Uri.parse(tab.url));
+        boolean protectionEnabled = host.isEmpty() || adFilterEnabled(host);
+        shieldButton.setAlpha(protectionEnabled ? 1f : 0.45f);
+        shieldButton.setContentDescription(protectionEnabled ? "Защита сайта" : "Защита сайта отключена");
         if (homeButton.isSelected() != atHome) {
             homeButton.setSelected(atHome);
             if (atHome) {
@@ -913,7 +1103,7 @@ public final class BrowserActivity extends Activity {
 
     private void goHome() {
         dismissKeyboard();
-        if (current().url.isEmpty()) return;
+        if (current().url.isEmpty() && current().web == null) return;
         Tab old = current();
         tabs.set(selected, new Tab());
         showTab();
@@ -1096,10 +1286,7 @@ public final class BrowserActivity extends Activity {
                 boolean enabled = adFilterEnabled(host);
                 labels.add(enabled ? "Отключить блокировку рекламы для сайта"
                         : "Включить блокировку рекламы для сайта");
-                actions.add(() -> {
-                    storage.edit().putBoolean("ad_filter_disabled:" + host, enabled).apply();
-                    tab.web.reload();
-                });
+                actions.add(() -> setSiteProtection(host, !enabled));
             }
             boolean saved = bookmarks.containsKey(tab.url);
             labels.add(saved ? "Удалить закладку" : "Добавить закладку");

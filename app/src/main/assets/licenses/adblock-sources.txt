@@ -1,0 +1,19 @@
+adblock-rust 0.13.6 — Brave Software and contributors, MPL 2.0
+https://github.com/brave/adblock-rust
+https://static.crates.io/crates/adblock/adblock-0.13.6.crate
+
+EasyList and EasyPrivacy — EasyList authors and contributors, GPL v3 or
+later or CC BY-SA 3.0. Distributed in this snapshot under GPL v3.
+https://easylist.to/pages/licence.html
+https://easylist.to/easylist/easylist.txt
+https://easylist.to/easylist/easyprivacy.txt
+
+AdGuard Base and Popups optimized lists — AdGuard Filters contributors, GPL v3.
+https://github.com/AdguardTeam/AdguardFilters
+https://filters.adtidy.org/extension/chromium/filters/2_optimized.txt
+https://filters.adtidy.org/extension/chromium/filters/19_optimized.txt
+
+The bundled adblock-filters.txt.gz contains the corresponding list text,
+concatenated with newline separators. The source of Escroll's native
+integration and scriptlet is in native/adblock in the Escroll repository.
+https://github.com/dozyFJ/Escroll-

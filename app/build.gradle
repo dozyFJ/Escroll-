@@ -11,8 +11,8 @@ android {
         resValue "string", "google_web_client_id", providers.gradleProperty("escrollGoogleWebClientId").getOrElse("")
         minSdk 26
         targetSdk 35
-        versionCode 15
-        versionName '0.1.14'
+        versionCode 16
+        versionName '0.1.15'
     }
 
     compileOptions {
@@ -26,3 +26,51 @@ dependencies {
     implementation 'androidx.credentials:credentials-play-services-auth:1.5.0'
     implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
 }
+
+def androidRustTargets = [
+        'arm64-v8a': ['aarch64-linux-android', 'aarch64-linux-android'],
+        'armeabi-v7a': ['armv7-linux-androideabi', 'armv7a-linux-androideabi'],
+        'x86_64': ['x86_64-linux-android', 'x86_64-linux-android'],
+        'x86': ['i686-linux-android', 'i686-linux-android']
+]
+def rustProject = rootProject.file('native/adblock')
+def rustLibraries = layout.buildDirectory.dir('generated/rust-jni')
+def rustTarget = layout.buildDirectory.dir('rust-target')
+def cargoExecutable = providers.environmentVariable('CARGO').orElse('cargo')
+def ndkHome = providers.environmentVariable('ANDROID_NDK_HOME')
+
+android.ndkVersion '28.2.13676358'
+if (ndkHome.isPresent()) android.ndkPath ndkHome.get()
+android.sourceSets.main.jniLibs.srcDir(rustLibraries)
+android.defaultConfig.ndk.abiFilters.addAll(androidRustTargets.keySet())
+
+def compileAdBlock = tasks.register('compileAdBlock') {
+    inputs.files(fileTree(rustProject) { include 'src/**', 'Cargo.toml', 'Cargo.lock' })
+    inputs.property('ndkVersion', android.ndkVersion)
+    inputs.property('ndkHome', ndkHome.orElse(''))
+    outputs.dir(rustLibraries)
+    doLast {
+        def sdk = androidComponents.sdkComponents.sdkDirectory.get().asFile
+        def ndk = ndkHome.isPresent() ? file(ndkHome.get()) : new File(sdk, "ndk/${android.ndkVersion}")
+        def prebuilt = new File(ndk, 'toolchains/llvm/prebuilt').listFiles()?.find { it.isDirectory() }
+        if (prebuilt == null) throw new GradleException("Install Android NDK ${android.ndkVersion} or set ANDROID_NDK_HOME")
+        def windows = System.getProperty('os.name').startsWith('Windows')
+        def targetDir = rustTarget.get().asFile
+        androidRustTargets.each { abi, toolchain ->
+            def (target, compiler) = toolchain
+            def linker = new File(prebuilt, "bin/${compiler}26-clang${windows ? '.cmd' : ''}")
+            exec {
+                workingDir rustProject
+                environment 'CARGO_TARGET_DIR', targetDir
+                environment "CARGO_TARGET_${target.toUpperCase(Locale.ROOT).replace('-', '_')}_LINKER", linker.absolutePath
+                commandLine cargoExecutable.get(), 'build', '--locked', '--release', '--target', target
+            }
+            copy {
+                from new File(targetDir, "${target}/release/libescroll_adblock.so")
+                into new File(rustLibraries.get().asFile, abi)
+            }
+        }
+    }
+}
+
+tasks.named('preBuild').configure { dependsOn compileAdBlock }
