@@ -11,6 +11,8 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.Collections;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -48,6 +50,42 @@ final class AssistantGateway {
                     .put("content", text));
         }
         return new JSONObject().put("model", model).put("messages", conversation).put("stream", false);
+    }
+
+    static List<String> freeModels() throws IOException, JSONException {
+        HttpsURLConnection connection = (HttpsURLConnection) URI.create(
+                "https://openrouter.ai/api/v1/models").toURL().openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(8000);
+        connection.setReadTimeout(10000);
+        connection.setRequestProperty("Accept", "application/json");
+        try {
+            if (connection.getResponseCode() != 200) throw new IOException("Catalog unavailable");
+            try (InputStream input = connection.getInputStream()) {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (bytes.size() + count > 2 * 1024 * 1024) throw new IOException("Catalog too large");
+                    bytes.write(buffer, 0, count);
+                }
+                return parseFreeModels(new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8)));
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    static List<String> parseFreeModels(JSONObject catalog) throws JSONException {
+        List<String> models = new ArrayList<>();
+        JSONArray data = catalog.getJSONArray("data");
+        for (int i = 0; i < data.length(); i++) {
+            JSONObject entry = data.getJSONObject(i);
+            String id = entry.optString("id");
+            if (id.endsWith(":free")) models.add(id);
+        }
+        Collections.sort(models);
+        return models;
     }
 
     static String reply(String url, String model, List<Message> messages) throws IOException, JSONException {

@@ -115,6 +115,13 @@ public final class BrowserActivity extends Activity {
     private Dialog profileDrawer;
     private Dialog articleSheet;
     private Dialog assistantSheet;
+    private boolean assistantResearchRunning;
+    private Button assistantStatus;
+    private Runnable pageMonitor;
+    private static final String LAST_SMART_USE = "last_smart_use";
+    private Runnable cancelSmartUse;
+    private Thread assistantResearchWorker;
+    private final Handler smartUseHandler = new Handler(Looper.getMainLooper());
     private PopupWindow assistantPopup;
     private FrameLayout contentFrame;
     private Button assistantButton;
@@ -222,6 +229,9 @@ public final class BrowserActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        if (assistantSheet != null && !assistantResearchRunning && !assistantSheet.isShowing()) {
+            assistantSheet.show();
+        }
         refreshUpdateDownload();
         checkForAutomaticUpdate();
     }
@@ -274,6 +284,7 @@ public final class BrowserActivity extends Activity {
 
     @Override protected void onStop() {
         foreground = false;
+        stopPageMonitor();
         otaHandler.removeCallbacks(otaPoll);
         super.onStop();
     }
@@ -368,6 +379,18 @@ public final class BrowserActivity extends Activity {
         chatParams.setMarginEnd(dp(14));
         chatParams.bottomMargin = dp(14);
         contentFrame.addView(assistantChatButton, chatParams);
+        assistantStatus = button("", "Остановить задачу ассистента", () -> {
+            if (cancelSmartUse != null) cancelSmartUse.run();
+        });
+        assistantStatus.setTextColor(TEXT);
+        assistantStatus.setBackground(surface(24, true));
+        assistantStatus.setElevation(dp(8));
+        assistantStatus.setPadding(dp(16), 0, dp(16), 0);
+        assistantStatus.setVisibility(View.GONE);
+        FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(-2, dp(48),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        statusParams.bottomMargin = dp(12);
+        contentFrame.addView(assistantStatus, statusParams);
         root.addView(contentFrame, new LinearLayout.LayoutParams(-1, 0, 1));
         updateAssistantControls();
         LinearLayout navigation = new LinearLayout(this);
@@ -1847,7 +1870,7 @@ public final class BrowserActivity extends Activity {
         assistantButton.setSelected(enabled);
         assistantButton.setContentDescription(enabled ? "Режим ассистента, включён" : "Режим ассистента, выключен");
         assistantButton.setBackground(surface(24, enabled));
-        assistantChatButton.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        assistantChatButton.setVisibility(enabled && !assistantResearchRunning ? View.VISIBLE : View.GONE);
         if (!enabled) {
             content.setForeground(null);
             return;
@@ -1928,12 +1951,42 @@ public final class BrowserActivity extends Activity {
         model.setHint("Идентификатор модели на сервере");
         model.setText(storage.getString("assistant_model_" + mode, ""));
         form.addView(model);
+        Button freeModels = new Button(this);
+        freeModels.setText("Выбрать бесплатную модель");
+        form.addView(freeModels);
 
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(ASSISTANT_MODES[mode])
-                .setMessage("Бэкенд должен поддерживать формат OpenAI Chat Completions.")
+                .setMessage("Нужен сервер с поддержкой OpenAI Chat Completions и выбранной модели.")
                 .setView(form).setNegativeButton("Отмена", null)
                 .setPositiveButton("Сохранить", null).create();
         dialog.show();
+        freeModels.setOnClickListener(view -> {
+            freeModels.setEnabled(false);
+            freeModels.setText("Загружаю каталог…");
+            new Thread(() -> {
+                List<String> models;
+                try {
+                    models = AssistantGateway.freeModels();
+                } catch (java.io.IOException | JSONException error) {
+                    models = java.util.Collections.emptyList();
+                }
+                List<String> choices = models;
+                runOnUiThread(() -> {
+                    if (!dialog.isShowing() || isFinishing() || isDestroyed()) return;
+                    freeModels.setEnabled(true);
+                    freeModels.setText("Выбрать бесплатную модель");
+                    if (choices.isEmpty()) {
+                        Toast.makeText(this, "Каталог моделей недоступен", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    new AlertDialog.Builder(this).setTitle("Бесплатные модели OpenRouter")
+                            .setItems(choices.toArray(new String[0]), (picker, index) ->
+                                    model.setText(choices.get(index)))
+                            .setNegativeButton("Отмена", null).show();
+                });
+            }, "Escroll model catalog").start();
+        });
+
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String addressValue = endpoint.getText().toString().trim();
             String modelValue = model.getText().toString().trim();
@@ -1955,7 +2008,15 @@ public final class BrowserActivity extends Activity {
     }
 
     private void showAssistantSheet() {
-        if (assistantSheet != null || isFinishing() || isDestroyed()) return;
+        if (isFinishing() || isDestroyed()) return;
+        if (assistantResearchRunning) {
+            Toast.makeText(this, "Читаю страницы сайта…", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (assistantSheet != null) {
+            assistantSheet.show();
+            return;
+        }
         int mode = current().privateProfile == null ? assistantMode() : 0;
         boolean online = mode != 0;
         String endpoint = storage.getString("assistant_endpoint_" + mode, "");
@@ -1970,7 +2031,11 @@ public final class BrowserActivity extends Activity {
         sheet.setCanceledOnTouchOutside(true);
         assistantSheet = sheet;
         sheet.setOnDismissListener(dialog -> {
-            if (assistantSheet == sheet) assistantSheet = null;
+            if (assistantSheet == sheet) {
+                assistantSheet = null;
+                cancelSmartUse = null;
+                endAssistantTask();
+            }
         });
 
         LinearLayout panel = column();
@@ -1998,8 +2063,11 @@ public final class BrowserActivity extends Activity {
         messages.setPadding(0, dp(8), 0, dp(8));
         scroll.addView(messages);
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        addAssistantMessage(messages, online ? "Сообщения отправляются на настроенный сервер."
+        addAssistantMessage(messages, online ? "Модель " + model + " через настроенный сервер."
                 : OfflineAssistant.HELP, false);
+        addAssistantMessage(messages, "Пример: «Полазь по example.org и расскажи, что это за сайт». "
+                + "Для действий во вкладке напиши «Smart Use: прокрути вниз» "
+                + "или «Открой сайт example.org».", false);
         ArrayList<AssistantGateway.Message> conversation = new ArrayList<>();
 
         LinearLayout composer = new LinearLayout(this);
@@ -2022,6 +2090,89 @@ public final class BrowserActivity extends Activity {
             if (prompt.isEmpty()) return;
             input.setText("");
             addAssistantMessage(messages, prompt, true);
+            String normalized = prompt.toLowerCase(java.util.Locale.ROOT);
+            if (normalized.equals("smart use: последняя задача")
+                    || normalized.equals("smart use: следи за страницей")
+                    || normalized.equals("smart use: останови наблюдение")) {
+                String status;
+                if (normalized.endsWith("последняя задача")) {
+                    status = current().privateProfile == null
+                            ? storage.getString(LAST_SMART_USE, "Пока нет завершённых задач.")
+                            : "В инкогнито память задач выключена.";
+                } else if (normalized.endsWith("останови наблюдение")) {
+                    stopPageMonitor();
+                    status = "Наблюдение остановлено.";
+                } else {
+                    status = startPageMonitor(current());
+                }
+                addAssistantMessage(messages, status, false);
+                scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                return;
+            }
+            List<SmartUse.Command> commands = SmartUse.queue(prompt);
+            if (!commands.isEmpty()) {
+                input.setEnabled(false);
+                startAssistantTask(sheet, "Smart Use работает · Стоп");
+                new SmartUseRun(sheet, current(), commands, result -> {
+                    input.setEnabled(true);
+                    addAssistantMessage(messages, result, false);
+                    scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                }).run();
+                return;
+            }
+            if (SmartUse.explicitlyRequested(prompt)) {
+                addAssistantMessage(messages, "Попробуй «Smart Use: открой example.org», «прокрути вниз», "
+                        + "«открой ссылку Правила» или «поищи в интернете …».", false);
+                scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                return;
+            }
+            if (AssistantResearch.isCommand(prompt)) {
+                java.net.URI target = AssistantResearch.target(prompt);
+                if (target != null) {
+                    String researchEndpoint = online ? endpoint : "";
+                    input.setEnabled(false);
+                    startAssistantTask(sheet, "Читаю сайт · Стоп");
+                    cancelSmartUse = () -> {
+                        endAssistantTask();
+                        input.setEnabled(true);
+                        addAssistantMessage(messages, "Исследование остановлено.", false);
+                        if (foreground) sheet.show();
+                    };
+                    Runnable cancellation = cancelSmartUse;
+                    assistantResearchWorker = new Thread(() -> {
+                        String report;
+                        try {
+                            List<AssistantResearch.Source> sources = AssistantResearch.read(target);
+                            if (Thread.currentThread().isInterrupted()) return;
+                            report = AssistantResearch.report(prompt, sources, researchEndpoint, model);
+                        } catch (java.io.IOException error) {
+                            report = "Не удалось прочитать " + target.getHost()
+                                    + ". Попробуй указать точный HTTPS-адрес публичной страницы.";
+                        }
+                        String result = report;
+                        runOnUiThread(() -> {
+                            if (assistantSheet != sheet || cancelSmartUse != cancellation
+                                    || isFinishing() || isDestroyed()) return;
+                            endAssistantTask();
+                            input.setEnabled(true);
+                            if (online) {
+                                conversation.add(new AssistantGateway.Message(true, prompt));
+                                conversation.add(new AssistantGateway.Message(false, result));
+                            }
+                            addAssistantMessage(messages, result, false);
+                            if (foreground) sheet.show();
+                            scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                        });
+                    }, "Escroll site research");
+                    assistantResearchWorker.start();
+                    return;
+                }
+                if (!OfflineAssistant.wantsPage(prompt) || online) {
+                    addAssistantMessage(messages, "Для исследования укажи домен или HTTPS-адрес сайта.", false);
+                    scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+                    return;
+                }
+            }
             if (online) {
                 input.setEnabled(false);
                 conversation.add(new AssistantGateway.Message(true, prompt));
@@ -2098,6 +2249,238 @@ public final class BrowserActivity extends Activity {
         int screenHeight = getResources().getConfiguration().screenHeightDp;
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, dp(Math.round(screenHeight * 0.78f)));
         panel.requestFocus();
+    }
+
+    private void stopPageMonitor() {
+        if (pageMonitor != null) smartUseHandler.removeCallbacks(pageMonitor);
+        pageMonitor = null;
+    }
+
+    private String startPageMonitor(Tab tab) {
+        WebView web = tab.web;
+        String url = web == null ? null : web.getUrl();
+        if (url == null || !Address.isWebUrl(url)) return "Сначала открой страницу.";
+        stopPageMonitor();
+        pageMonitor = new Runnable() {
+            private String previous;
+
+            @Override public void run() {
+                if (pageMonitor != this) return;
+                if (!foreground || current() != tab || web != tab.web || !url.equals(web.getUrl())) {
+                    stopPageMonitor();
+                    return;
+                }
+                web.evaluateJavascript(OfflineAssistant.PAGE_TEXT, value -> {
+                    if (pageMonitor != this) return;
+                    if (foreground && current() == tab && url.equals(web.getUrl())
+                            && value != null && !"null".equals(value)) {
+                        if (previous != null && !previous.equals(value)) {
+                            Toast.makeText(BrowserActivity.this, "Smart Use: текст страницы изменился",
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                        previous = value;
+                    }
+                    smartUseHandler.postDelayed(this, 15000);
+                });
+            }
+        };
+        pageMonitor.run();
+        return "Слежу за изменениями текста в текущей вкладке раз в 15 секунд, пока Escroll открыт.";
+    }
+
+    private void startAssistantTask(Dialog sheet, String status) {
+        assistantResearchRunning = true;
+        sheet.hide();
+        assistantChatButton.setVisibility(View.GONE);
+        assistantStatus.setText(status);
+        assistantStatus.setVisibility(View.VISIBLE);
+    }
+
+    private void endAssistantTask() {
+        if (assistantResearchWorker != null) {
+            assistantResearchWorker.interrupt();
+            assistantResearchWorker = null;
+        }
+        assistantResearchRunning = false;
+        cancelSmartUse = null;
+        if (assistantStatus != null) assistantStatus.setVisibility(View.GONE);
+        updateAssistantControls();
+    }
+
+    private final class SmartUseRun {
+        private final Dialog sheet;
+        private final Tab tab;
+        private final List<SmartUse.Command> commands;
+        private int stepIndex;
+        private SmartUse.Command command;
+        private final java.util.function.Consumer<String> report;
+        private final Runnable cancel = () -> finish("Задача остановлена.");
+        private final Runnable timeout = () -> finish("Страница не успела ответить.");
+        private final StringBuilder actions = new StringBuilder();
+
+        SmartUseRun(Dialog sheet, Tab tab, List<SmartUse.Command> commands, java.util.function.Consumer<String> report) {
+            this.sheet = sheet;
+            this.tab = tab;
+            this.commands = commands;
+            this.report = report;
+        }
+
+        void run() {
+            cancelSmartUse = cancel;
+            smartUseHandler.postDelayed(timeout, 60000);
+            runNext();
+        }
+
+        private void runNext() {
+            if (!canContinue()) return;
+            command = commands.get(stepIndex);
+            assistantStatus.setText("Smart Use " + (stepIndex + 1) + "/" + commands.size() + " · Стоп");
+            switch (command.action()) {
+                case OPEN -> load(command.value(), command.section());
+                case SEARCH -> {
+                    actions.append("Поиск: ").append(command.value()).append("\n");
+                    load(SEARCH_PREFIXES[searchEngineIndex] + Uri.encode(command.value()), "");
+                }
+                case LINK -> later(() -> follow(command.value(), tab.web));
+                case SCROLL -> later(this::scroll);
+            }
+        }
+
+        private boolean active() {
+            return assistantSheet == sheet && cancelSmartUse == cancel && !isFinishing() && !isDestroyed();
+        }
+
+        private boolean canContinue() {
+            if (!active()) return false;
+            if (tab == current() && foreground) return true;
+            finish("Задача остановлена: вкладка больше не активна.");
+            return false;
+        }
+
+        private void later(Runnable step) {
+            smartUseHandler.postDelayed(() -> {
+                if (canContinue()) step.run();
+            }, 550);
+        }
+
+        private void load(String url, String section) {
+            if (!canContinue()) return;
+            String previous = tab.web == null ? "" : tab.web.getUrl();
+            navigate(url);
+            later(() -> waitForPage(previous, url, section));
+        }
+
+        private void waitForPage(String previous, String requested, String section) {
+            WebView web = tab.web;
+            String loaded = web == null ? null : web.getUrl();
+            if (loaded == null || web.getProgress() < 100
+                    || (loaded.equals(previous) && !loaded.equals(requested))) {
+                later(() -> waitForPage(previous, requested, section));
+                return;
+            }
+            if (!SmartUse.sameOrigin(requested, loaded)) {
+                finish("Страница перенаправила на другой сайт. Дальше нужен твой выбор.");
+                return;
+            }
+            actions.append("Открыта страница ").append(loaded).append("\n");
+            if (section.isEmpty()) read(web);
+            else follow(section, web);
+        }
+
+        private void scroll() {
+            WebView web = tab.web;
+            if (web == null || tab.url.isEmpty()) {
+                finish("Сначала открой страницу.");
+                return;
+            }
+            boolean down = command.value().equals("down");
+            web.evaluateJavascript("window.scrollBy({top: innerHeight * " + (down ? "0.8" : "-0.8")
+                    + ", behavior: 'smooth'})", ignored -> {
+                if (!canContinue()) return;
+                actions.append(down ? "Прокрутка вниз.\n" : "Прокрутка вверх.\n");
+                later(() -> read(web));
+            });
+        }
+
+        private void follow(String label, WebView web) {
+            String page = web == null ? null : web.getUrl();
+            if (page == null || !SmartUse.sameOrigin(page, page)) {
+                finish("Сначала открой страницу по HTTPS.");
+                return;
+            }
+            web.evaluateJavascript(SmartUse.matchingLinkScript(page, label), value -> {
+                if (!canContinue()) return;
+                if (web != tab.web || !page.equals(web.getUrl())) {
+                    finish("Страница изменилась во время поиска ссылки.");
+                    return;
+                }
+                try {
+                    Object decoded = new org.json.JSONTokener(value == null ? "null" : value).nextValue();
+                    if (decoded instanceof String link && !link.isEmpty()) {
+                        JSONObject matched = new JSONObject(link);
+                        String url = matched.getString("url");
+                        String title = matched.getString("label");
+                        if (SmartUse.canFollow(page, url, title)) {
+                            if (url.equals(page)) {
+                                actions.append("Найдена ссылка «").append(title).append("».\n");
+                                later(() -> read(web));
+                            } else {
+                                actions.append("Переход по ссылке «").append(title).append("».\n");
+                                later(() -> {
+                                    if (page.equals(web.getUrl())) load(url, "");
+                                    else finish("Страница изменилась перед переходом.");
+                                });
+                            }
+                            return;
+                        }
+                        finish("Эту ссылку нужно открыть вручную.");
+                        return;
+                    }
+                } catch (JSONException ignored) {
+                    // A page may disappear before the script returns.
+                }
+                finish("Не нашёл ссылку «" + label + "» на этой странице.");
+            });
+        }
+
+        private void read(WebView web) {
+            if (!canContinue()) return;
+            String page = web.getUrl();
+            if (web != tab.web || page == null || !Address.isWebUrl(page)) {
+                finish("Страница недоступна для чтения.");
+                return;
+            }
+            web.evaluateJavascript(SmartUse.VISIBLE_TEXT, value -> {
+                if (!canContinue()) return;
+                if (!page.equals(web.getUrl())) {
+                    finish("Страница изменилась во время чтения.");
+                    return;
+                }
+                String text = "";
+                try {
+                    Object decoded = new org.json.JSONTokener(value == null ? "null" : value).nextValue();
+                    if (decoded instanceof String visible) text = visible;
+                } catch (JSONException ignored) {
+                    // Report that no text was available.
+                }
+                String summary = text.trim().isEmpty() ? "На экране пока нет читаемого текста."
+                        : OfflineAssistant.reply("Кратко", text);
+                if (++stepIndex == commands.size()) finish(summary);
+                else later(this::runNext);
+            });
+        }
+
+        private void finish(String message) {
+            smartUseHandler.removeCallbacks(timeout);
+            if (!active()) return;
+            endAssistantTask();
+            if (tab.privateProfile == null) {
+                storage.edit().putString(LAST_SMART_USE, "Последняя задача Smart Use. Выполнено шагов "
+                        + stepIndex + " из " + commands.size() + ".").apply();
+            }
+            report.accept(actions + message);
+            if (foreground) sheet.show();
+        }
     }
 
     private void addAssistantMessage(LinearLayout messages, String text, boolean outgoing) {
@@ -2227,6 +2610,7 @@ public final class BrowserActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        smartUseHandler.removeCallbacksAndMessages(null);
         if (signInRequest != null) signInRequest.cancel();
         if (profileDrawer != null) profileDrawer.dismiss();
         if (articleSheet != null) articleSheet.dismiss();
