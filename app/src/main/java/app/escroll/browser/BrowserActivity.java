@@ -224,15 +224,20 @@ public final class BrowserActivity extends Activity {
             return false;
         });
         toolbar.addView(address, new LinearLayout.LayoutParams(0, dp(46), 1));
-        boolean compactHeader = getResources().getConfiguration().screenWidthDp < 420;
-        LinearLayout headerActions = toolbar;
-        if (compactHeader) {
-            headerActions = new LinearLayout(this);
-            headerActions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-            headerActions.setPadding(dp(8), 0, dp(8), dp(4));
-        }
+        root.addView(toolbar);
+
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setProgressTintList(ColorStateList.valueOf(accent()));
+        root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
+
+        content = new FrameLayout(this);
+        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout navigation = new LinearLayout(this);
+        navigation.setGravity(Gravity.CENTER_VERTICAL);
+        navigation.setPadding(dp(4), 0, dp(4), 0);
+        navigation.setBackground(surface(26, true));
         back = button("‹", "Назад", this::goBackInTab);
-        addToolbarButton(headerActions, back);
+        addNav(navigation, back);
         forward = button("›", "Вперёд", () -> {
             WebView web = current().web;
             if (web != null && web.canGoForward()) {
@@ -240,14 +245,22 @@ public final class BrowserActivity extends Activity {
                 web.goForward();
             }
         });
-        addToolbarButton(headerActions, forward);
+        addNav(navigation, forward);
 
         tabButton = button("", "Вкладки", this::showTabs);
         tabButton.setTextSize(15);
         tabButton.setTextColor(accent());
         tabButton.setBackground(surface(24, true));
-        addToolbarButton(headerActions, tabButton);
+        addNav(navigation, tabButton);
+        profileButton = button("", "Аккаунт Google", this::showProfile);
+        profileButton.setTextSize(17);
+        updateProfileButton();
+        addNav(navigation, profileButton);
 
+        Button menu = button("", "Меню", this::showMenu);
+        menu.setForegroundGravity(Gravity.CENTER);
+        menu.setForeground(getDrawable(R.drawable.ic_grid_menu));
+        addNav(navigation, menu);
         reload = button("↻", "Обновить", () -> {
             WebView web = current().web;
             if (web != null) {
@@ -260,29 +273,10 @@ public final class BrowserActivity extends Activity {
                 }
             }
         });
-        addToolbarButton(headerActions, reload);
-        root.addView(toolbar);
-        if (compactHeader) root.addView(headerActions);
-
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setProgressTintList(ColorStateList.valueOf(accent()));
-        root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
-
-        content = new FrameLayout(this);
-        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout navigation = new LinearLayout(this);
-        navigation.setGravity(Gravity.CENTER_VERTICAL);
-        navigation.setBackgroundColor(SURFACE);
-        profileButton = button("", "Аккаунт Google", this::showProfile);
-        profileButton.setTextSize(17);
-        updateProfileButton();
-        addNav(navigation, profileButton);
-
-        Button menu = button("", "Меню", this::showMenu);
-        menu.setForegroundGravity(Gravity.CENTER);
-        menu.setForeground(getDrawable(R.drawable.ic_grid_menu));
-        addNav(navigation, menu);
-        root.addView(navigation, new LinearLayout.LayoutParams(-1, dp(52)));
+        addNav(navigation, reload);
+        LinearLayout.LayoutParams dockParams = new LinearLayout.LayoutParams(-1, dp(52));
+        dockParams.setMargins(dp(12), dp(6), dp(12), dp(8));
+        root.addView(navigation, dockParams);
         setContentView(root);
         root.requestFocus();
     }
